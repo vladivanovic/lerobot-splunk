@@ -215,7 +215,7 @@ class Cosmos3EdgePolicyBackend:
         import torch
         import cv2
         from lerobot.configs.policies import PreTrainedConfig
-        from lerobot.policies.factory import make_policy, make_pre_post_processors
+        from lerobot.policies.factory import get_policy_class, make_pre_post_processors
 
         cfg = PreTrainedConfig.from_pretrained(self.checkpoint)
         cfg.device = self.device
@@ -225,7 +225,16 @@ class Cosmos3EdgePolicyBackend:
                         "set policy.base_model_path to the local Cosmos3-Edge snapshot")
             raise FileNotFoundError(cfg.base_model_path)
 
-        self.policy = make_policy(cfg)
+        # NOTE: make_policy(cfg) cannot be used here — with neither ds_meta
+        # nor env_cfg it raises ValueError at the factory guard. Mirror its
+        # pretrained branch instead: build via the policy class's
+        # from_pretrained, with features taken from the checkpoint's own
+        # config (the right source for a standalone inference runtime).
+        policy_cls = get_policy_class(cfg.type)
+        self.policy = policy_cls.from_pretrained(
+            pretrained_name_or_path=self.checkpoint, config=cfg,
+            revision=getattr(cfg, "pretrained_revision", None))
+        self.policy.to(self.device)
         self.policy.eval()
         self.pre, self.post = make_pre_post_processors(
             cfg, pretrained_path=self.checkpoint)

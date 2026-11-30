@@ -203,7 +203,7 @@ class GrootPolicyBackend:
         import torch
         import cv2
         from lerobot.configs.policies import PreTrainedConfig
-        from lerobot.policies.factory import make_policy, make_pre_post_processors
+        from lerobot.policies.factory import get_policy_class, make_pre_post_processors
 
         cfg = PreTrainedConfig.from_pretrained(self.checkpoint)
         cfg.device = self.device
@@ -213,7 +213,16 @@ class GrootPolicyBackend:
                         "set policy.base_model_path to the local GR00T snapshot")
             raise FileNotFoundError(cfg.base_model_path)
 
-        self.policy = make_policy(cfg)
+        # NOTE: make_policy(cfg) cannot be used here — with neither ds_meta
+        # nor env_cfg it raises ValueError at the factory guard. Mirror its
+        # pretrained branch instead: build via the policy class's
+        # from_pretrained, with features taken from the checkpoint's own
+        # config (the right source for a standalone inference runtime).
+        policy_cls = get_policy_class(cfg.type)
+        self.policy = policy_cls.from_pretrained(
+            pretrained_name_or_path=self.checkpoint, config=cfg,
+            revision=getattr(cfg, "pretrained_revision", None))
+        self.policy.to(self.device)
         self.policy.eval()
         self.pre, self.post = make_pre_post_processors(
             cfg, pretrained_path=self.checkpoint)
@@ -231,7 +240,13 @@ class GrootPolicyBackend:
             self.logger(f"camera '{name}' (/dev/video{idx}) OK {frame.shape[1]}x{frame.shape[0]}")
 
     def handles(self, instruction: str) -> bool:
-        return self.policy is not None  # GR00T handles any instruction it was trained on
+        # GR00T handles any instruction it was trained on. Scripted keywords
+        # stay with ScriptedPolicy. (Previously this gated on the policy
+        # already being loaded, but loading is lazy — so it could never
+        # claim a first instruction. Being configured is enough; the
+        # checkpoint loads on first select_action.)
+        return instruction.strip().lower() not in (
+            "wave", "wave back", "say hi", "hello")
 
     def select_action(self, instruction: str) -> PolicyResult:
         import torch
