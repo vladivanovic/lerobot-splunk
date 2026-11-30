@@ -125,3 +125,53 @@ lerobot-record \
 
 python3 LeRobot-to-Splunk.py
 
+
+# ── Cosmos3-Edge runtime (agent_runtime_cosmos.py) — once the downloads land ──
+# Sibling of agent_runtime.py (GR00T): same audio -> router -> arm + Splunk
+# telemetry, with a Cosmos3-Edge policy backend instead. Routing + checkpoint
+# load fixes are in (commit b230b980).
+
+# Prereqs:
+# 1. The LeRobot-format SO-101 policy checkpoint ON the Nano (it downloads to
+#    the AGX — copy it over, or hf download it on the Nano):
+#      Cosmos3-Edge-Policy-SO101-init   <- this is the one the script loads
+#    NOT nvidia/Cosmos3-Edge (base world model, no SO-101 action head — it
+#    cannot drive the arm) and NOT the DROID policy.
+# 2. LeRobot >= 0.7.0 in the env. cosmos3_edge only registers there; on
+#    0.6.x PreTrainedConfig dies with "unknown type". Upgrade the checkout,
+#    reinstall (pip install -e ".[feetech]"), expect the transformers pin
+#    to move with it. Our fork's changes are all root-level files, so the
+#    upgrade replays cleanly.
+# 3. git pull  (agent_runtime_cosmos.py + fixes)
+
+# Verify the upgrade + checkpoint before running anything:
+python3 -c "from lerobot.policies.factory import get_policy_class; print(get_policy_class('cosmos3_edge'))"
+python3 -c "from lerobot.configs.policies import PreTrainedConfig; c = PreTrainedConfig.from_pretrained('<ckpt>'); print(c.type)"
+# second command must print: cosmos3_edge
+
+# Smoke test 1 — scripted path only, no policy load, arm never moves:
+env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
+  /home/vlad/miniconda3/envs/lerobot/bin/python agent_runtime_cosmos.py \
+  --dry-run --test-instruction "wave"
+
+# Smoke test 2 — policy load + one inference chunk, still no arm movement
+# (dry-run). Cameras DO open: up=/dev/video2, wrist=/dev/video0.
+# Expect: [cosmos] camera OK lines, no ValueError, and a policy_step event
+# in Splunk with backend=cosmos3_edge and a real inference latency.
+env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
+  /home/vlad/miniconda3/envs/lerobot/bin/python agent_runtime_cosmos.py \
+  --dry-run --policy-path <ckpt> \
+  --test-instruction "Put lego brick into the plate box"
+
+# Live run — drop --dry-run. Arm connects and moves to the look-up pose;
+# "wave" (voice or --test-instruction) runs the scripted choreography.
+env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
+  /home/vlad/miniconda3/envs/lerobot/bin/python agent_runtime_cosmos.py \
+  --policy-path <ckpt>
+
+# KNOWN GAP (next dev step after a clean smoke test 2): in this runtime the
+# learned backend's actions are telemetry-only — select_action returns the
+# action chunk, but handle_instruction never sends it to the arm. Only the
+# scripted backend physically moves the arm today. Wiring chunk execution
+# (Cosmos3 config: chunk_size=16, n_action_steps=16) is the follow-up.
+
