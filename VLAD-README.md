@@ -190,6 +190,29 @@ env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
 #   stop / freeze / halt  cancels mid-execution (voice, polled from the
 #                         audio thread); home / rest also returns to pose.
 #   --exec-chunks N       steps executed per chunk before re-observing.
+#   --max-step-delta 25   safety guard (default 25 .pos units): a step whose
+#                         commanded pose jumps any joint further than this
+#                         from its current state is NOT sent; execution
+#                         halts and the violation lands in Splunk
+#                         (policy_step.robot.joint_violations).
+#   --warmup              load the checkpoint + one throwaway inference at
+#                         startup (pays the ~36s JIT cost up front; action
+#                         discarded, policy queue reset).
+
+# ── Tooling (lerobot07 env, repo root) ──────────────────────────────
+#   rig_check.py          one-page rig readiness: LeRobot >= 0.7 +
+#                         cosmos3_edge registered, camera_map roles resolve
+#                         (--with-cameras also opens them), checkpoint type
+#                         (--policy-path), HEC health, rig-state tests.
+#   validate_dataset.py   dataset contract pre-flight BEFORE training:
+#                         camera keys, crop feasibility, action/state dims,
+#                         episode stats, sample-frame PNGs to eyeball.
+#                         The old lego dataset should FAIL this — on purpose.
+#   eval_checkpoint.py    offline sanity eval BETWEEN training and the arm:
+#                         replays recorded episodes through a checkpoint
+#                         (open-loop) and reports per-joint action RMSE.
+#                         Compare checkpoints on the same episodes; the
+#                         untrained base is the baseline.
 
 # ═══════════════════════════════════════════════════════════════════
 # SERVICES (systemd --user; units in deploy/, installed via systemctl link)

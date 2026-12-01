@@ -27,6 +27,9 @@ Usage:
   ... --policy-path /path/to/cosmos3_edge_so101_ckpt   # enable the Cosmos backend
   ... --policy-path <ckpt> --enable-chunk-exec --exec-chunks 2 \
         [--dry-run]                  # policy drives the arm (dry-run prints only)
+  ... --policy-path <ckpt> --warmup  # pay the ~36s JIT cost at startup
+        # chunk-exec guard: --max-step-delta 25 (default) halts a step whose
+        # commanded pose jumps any joint further than that from its state
   ... --events-endpoint http://127.0.0.1:8765/event   # mirror events to the page
 
 Control words (before any backend): 'stop'/'freeze'/'halt' cancels in-flight
@@ -105,6 +108,25 @@ def clamp_pose(pose: dict) -> dict:
     for motor, val in pose.items():
         lo, hi = SAFE_RANGES.get(motor, (-100.0, 100.0))
         out[motor] = max(lo, min(hi, float(val)))
+    return out
+
+
+def step_violations(commanded: dict, current: dict, max_delta: float) -> dict:
+    """Per-joint delta check of a commanded pose against the current state.
+
+    Returns {joint: {commanded, current, delta}} for every joint whose
+    absolute delta exceeds max_delta (.pos units: -100..100 body, 0..100
+    gripper). Joints missing from either dict are skipped. Pure function —
+    this is the chunk-exec safety guard's decision logic."""
+    out = {}
+    for joint, target in commanded.items():
+        if joint not in current:
+            continue
+        delta = abs(float(target) - float(current[joint]))
+        if delta > max_delta:
+            out[joint] = {"commanded": round(float(target), 3),
+                          "current": round(float(current[joint]), 3),
+                          "delta": round(delta, 3)}
     return out
 
 
@@ -401,6 +423,27 @@ class Cosmos3EdgePolicyBackend:
     def set_state(self, joints: dict):
         self._state = [float(joints.get(m, 0.0)) for m in MOTOR_NAMES]
 
+    def reset_queue(self):
+        """Clear the policy's internal action queue. LeRobot policies queue
+        a whole chunk per inference; actions queued under a previous task
+        string — or left over from an aborted execution — must never leak
+        into the next instruction."""
+        if self.policy is not None and hasattr(self.policy, "reset"):
+            self.policy.reset()
+        self._queue_step = 0
+
+    def warmup(self, instruction: str = "warmup"):
+        """Load the checkpoint and pay the first-inference cost (PTX JIT,
+        ~36 s on the Orin) NOW, at startup, instead of inside the first
+        real instruction. The warmup action is discarded and the action
+        queue reset, so nothing from the warmup observation/task leaks
+        into a later instruction."""
+        t0 = time.time()
+        self.select_action(instruction)
+        self.reset_queue()
+        self.logger(f"warmup done in {time.time() - t0:.1f}s "
+                    f"(checkpoint loaded, JIT paid, queue reset)")
+
 
 # ── Audio (Vosk wake word) ───────────────────────────────────────────────
 class WakeWordAudio:
@@ -640,6 +683,18 @@ class AgentRuntime:
             except Exception as e:
                 print(f"[cosmos] backend unavailable: {e}")
 
+        # Optional warmup: load the checkpoint and pay the first-inference
+        # JIT cost now instead of inside the first real instruction.
+        # Expects the rig (cameras open during load); failures are loud
+        # but not fatal — the first instruction would hit the same error.
+        if args.warmup and self.cosmos is not None:
+            try:
+                print("[cosmos] warmup: loading checkpoint + first inference...")
+                self.cosmos.set_state(self.arm.read() if self.arm else {})
+                self.cosmos.warmup()
+            except Exception as e:
+                print(f"[cosmos] warmup failed: {e}")
+
         threading.Thread(target=self._system_stats_loop, daemon=True,
                          name="system-stats").start()
 
@@ -736,11 +791,14 @@ class AgentRuntime:
         commands are only printed.
 
         SAFETY: an untrained checkpoint (e.g. the official base before
-        fine-tuning) produces garbage
-        motion. Keep --exec-chunks small on first live runs; max_relative_
-        target=10 on the robot config limits per-tick velocity."""
+        fine-tuning) produces garbage motion. Keep --exec-chunks small on
+        first live runs; max_relative_target=10 on the robot config limits
+        per-tick velocity, and the --max-step-delta guard halts execution
+        (pose NOT sent, violation telemetered) if any joint's commanded
+        value jumps too far from its current state in one step."""
         args = self.args
         self._exec_cancel.clear()
+        backend.reset_queue()  # fresh action queue for this instruction
         chunk_size = max(1, int(getattr(backend, "chunk_size", 1)))
         total_steps = max(1, args.exec_chunks) * chunk_size
         rate = max(1.0, float(args.exec_rate_hz))
@@ -784,12 +842,24 @@ class AgentRuntime:
                 print(f"[exec] policy error at step {step}: {e}")
                 break
             pose = dict(zip(MOTOR_NAMES, result.action_vector))
-            if self.arm is not None and not args.dry_run:
+            # Delta guard: compare the commanded pose against the state read
+            # at the top of this step. A violation halts execution BEFORE the
+            # pose is sent; the step is still telemetered (with the violation
+            # recorded) so Splunk shows what the policy tried to do.
+            violations = step_violations(pose, state,
+                                         float(args.max_step_delta)) if state else {}
+            if violations:
+                print(f"[exec] step-delta guard tripped at step {step}: "
+                      + ", ".join(f"{j} delta {v['delta']:.1f}"
+                                  for j, v in violations.items())
+                      + f" (limit {args.max_step_delta}) — halting, pose NOT sent")
+            elif self.arm is not None and not args.dry_run:
                 self.arm.send(pose)  # clamp_pose inside send()
+                executed += 1
             else:
                 print(f"[exec][dry] step {step}: "
                       + ", ".join(f"{m}={v:.1f}" for m, v in pose.items()))
-            executed += 1
+                executed += 1
             joints = self.arm.read() if self.arm else {}
             robot = RobotObservation(
                 episode=0, step=step // chunk_size,
@@ -799,7 +869,7 @@ class AgentRuntime:
                 action_vector=result.action_vector,
                 inference_latency_ms=latency_ms,
                 policy_fps=round(1000.0 / latency_ms, 2) if latency_ms > 0 else None,
-                joint_violations={},
+                joint_violations=violations,
             )
             self._emit("policy_step",
                        policy=PolicyStepStats(
@@ -812,7 +882,10 @@ class AgentRuntime:
                            raw_action=result.raw_action,
                            commanded_action=result.action_vector),
                        robot=robot)
+            if violations:
+                break
             time.sleep(1.0 / rate)
+        backend.reset_queue()  # never leave a partial queue for the next instruction
         print(f"[exec] done: {executed} step(s) in {time.time() - t_start:.1f}s")
 
     # -- main loop ------------------------------------------------------------
@@ -902,6 +975,15 @@ def parse_args():
     ap.add_argument("--policy-fps", type=float, default=30.0,
                     help="fps applied when the checkpoint ships without one "
                          "(official base: dataset-defined at fine-tune time)")
+    ap.add_argument("--warmup", action="store_true",
+                    help="load the Cosmos checkpoint and run one throwaway "
+                         "inference at startup (pays the ~36s JIT cost up "
+                         "front; the action is discarded and the queue reset)")
+    ap.add_argument("--max-step-delta", type=float, default=25.0,
+                    help="chunk-exec safety guard: halt (pose NOT sent) if "
+                         "any joint's commanded value differs from its "
+                         "current state by more than this in one step "
+                         "(.pos units)")
     ap.add_argument("--events-endpoint", default=None,
                     help="POST a mirror of every telemetry event to this URL, "
                          "e.g. http://127.0.0.1:8765/event (camera page)")
