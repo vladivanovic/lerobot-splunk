@@ -158,8 +158,14 @@ def main():
                 arr = (np.clip(arr, 0.0, 1.0) * 255.0).astype(np.uint8)
             return Image.fromarray(arr)
 
-        ep0_len = int(ds.episode_data_index["to"][0])
+        try:
+            ep0_len = int(ds.episode_data_index["to"][0])
+        except (AttributeError, KeyError, TypeError):
+            # lerobot 0.7.0: episode bounds live on ds.meta.episodes
+            row = ds.meta.episodes[0]
+            ep0_len = int(row["dataset_to_index"]) - int(row["dataset_from_index"])
         picks = {"first": 0, "middle": ep0_len // 2, "last": ep0_len - 1}
+        dumped = 0
         for cam in expected_cams:
             key = f"observation.images.{cam}"
             if key not in features:
@@ -167,9 +173,15 @@ def main():
             for tag, idx in picks.items():
                 out = dump_dir / f"{cam}_{tag}.png"
                 to_image(ds[idx][key]).save(out)
-        info("sample frames", f"episode 0 first/middle/last per camera "
-                              f"written to {dump_dir} — eyeball them: "
-                              f"right camera, right way up, not black")
+                dumped += 1
+        if dumped:
+            info("sample frames", f"episode 0 first/middle/last per camera "
+                                  f"({dumped} pngs) written to {dump_dir} — "
+                                  f"eyeball them: right camera, right way up, "
+                                  f"not black")
+        else:
+            info("sample frames", "nothing dumped — no expected camera "
+                                  "feature exists in the dataset")
     except Exception as e:
         check(False, "sample frame dump", str(e))
 

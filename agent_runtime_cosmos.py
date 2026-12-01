@@ -846,7 +846,12 @@ class AgentRuntime:
                     break
                 print(f"[exec] ignoring mid-execution instruction: '{text}'")
             try:
-                state = self.arm.read() if self.arm else {}
+                # Dry-run baseline: zeros — same values set_state() already
+                # feeds the policy with an empty arm, and it gives the
+                # step-delta guard a real baseline so it is exercised in
+                # dry-run too (zero state + --max-step-delta 0.001 trips).
+                state = self.arm.read() if self.arm else \
+                    {m: 0.0 for m in MOTOR_NAMES}
                 backend.set_state(state)
                 t0 = time.time()
                 result = backend.select_action(instruction)
