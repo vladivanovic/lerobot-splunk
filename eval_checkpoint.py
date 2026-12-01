@@ -75,9 +75,19 @@ class _DatasetBackend:
 
         class Backend(Cosmos3EdgePolicyBackend):
             def _open_cameras(self, cv2):
+                # Mirror the runtime backend's camera bookkeeping
+                # (_cap_by_dev / _role_dev — one capture per device, roles
+                # mapped to devices) with each role as its own fake device
+                # fed from the dataset. COUPLING: when the backend's camera
+                # internals change, this override must change with them
+                # (the shared-capture rework in 7f2b1e2d required exactly
+                # that — select_action reads _cap_by_dev, not captures).
                 self._crop = {name: None for name in self.camera_indices}
-                self.captures = {name: _FakeCapture()
-                                 for name in self.camera_indices}
+                self._cap_by_dev = {name: (_FakeCapture(), None)
+                                    for name in self.camera_indices}
+                self._role_dev = {name: name for name in self.camera_indices}
+                self.captures = {name: cap for name, (cap, _crop)
+                                 in self._cap_by_dev.items()}
 
         return Backend(checkpoint, device=device,
                        camera_indices={name: "/dev/null"

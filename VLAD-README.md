@@ -197,7 +197,12 @@ env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
 #                         (policy_step.robot.joint_violations).
 #   --warmup              load the checkpoint + one throwaway inference at
 #                         startup (pays the ~36s JIT cost up front; action
-#                         discarded, policy queue reset).
+#                         discarded, policy queue reset). Add
+#                         --warmup-task "<the real task>" to warm with the
+#                         instruction you plan to run — a NEW task string
+#                         appears to re-pay ~30s of JIT on first use
+#                         (on-rig observation 2026-12-02; steady state
+#                         after warmup measured ~1.2s/step).
 
 # ── Tooling (lerobot07 env, repo root) ──────────────────────────────
 #   rig_check.py          one-page rig readiness: LeRobot >= 0.7 +

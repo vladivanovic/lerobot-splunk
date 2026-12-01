@@ -704,7 +704,7 @@ class AgentRuntime:
             try:
                 print("[cosmos] warmup: loading checkpoint + first inference...")
                 self.cosmos.set_state(self.arm.read() if self.arm else {})
-                self.cosmos.warmup()
+                self.cosmos.warmup(instruction=args.warmup_task or "warmup")
             except Exception as e:
                 print(f"[cosmos] warmup failed: {e}")
 
@@ -997,6 +997,12 @@ def parse_args():
                     help="load the Cosmos checkpoint and run one throwaway "
                          "inference at startup (pays the ~36s JIT cost up "
                          "front; the action is discarded and the queue reset)")
+    ap.add_argument("--warmup-task", default=None,
+                    help="task string to warm up with (default: 'warmup'). "
+                         "Use the instruction you actually plan to run: on-rig "
+                         "observation (2026-12-02) is that the first REAL task "
+                         "string after a 'warmup'-string warmup re-pays ~30s "
+                         "of JIT, vs ~1.2s/step steady state")
     ap.add_argument("--max-step-delta", type=float, default=25.0,
                     help="chunk-exec safety guard: halt (pose NOT sent) if "
                          "any joint's commanded value differs from its "
