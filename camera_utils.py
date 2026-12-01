@@ -46,3 +46,78 @@ def resolve_camera(spec, camera_map: dict | None = None):
             "unplugged or the map is stale. Run: v4l2-ctl --list-devices, "
             "then update camera_map.json")
     return path
+
+
+def open_camera(spec, capture_size=(640, 360), logger=print):
+    """Open one camera (role/index/path) and probe the DELIVERED size.
+
+    UVC drivers silently fall back to the nearest supported mode (the wrist
+    Arducam has no 640x360 and delivers 640x480) — so read back what the
+    driver actually gives and center-crop to the requested capture_size
+    instead of feeding a policy a squashed frame. Shared by the runtime,
+    the dataset recorder and the camera page so all three see identical
+    pixels (train/serve consistency).
+
+    Returns (VideoCapture, crop_or_None); raises RuntimeError on unfixable
+    mismatches. Single source of truth for the camera contract.
+    """
+    import cv2
+    dev = resolve_camera(spec)
+    cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, capture_size[0])
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, capture_size[1])
+    ok, frame = cap.read()
+    if not ok:
+        cap.release()
+        raise RuntimeError(f"camera {dev} failed to start")
+    got = (frame.shape[1], frame.shape[0])
+    want = (capture_size[0], capture_size[1])
+    crop = None
+    if got != want:
+        if got[0] >= want[0] and got[1] >= want[1]:
+            l = (got[0] - want[0]) // 2
+            t = (got[1] - want[1]) // 2
+            crop = (l, t, want[0], want[1])
+            logger(f"camera {dev} has no {want[0]}x{want[1]} mode — delivering "
+                   f"{got[0]}x{got[1]}, center-cropping to {want[0]}x{want[1]}")
+        else:
+            cap.release()
+            raise RuntimeError(
+                f"camera {dev} delivers {got[0]}x{got[1]}, which cannot produce "
+                f"the required {want[0]}x{want[1]} — check v4l2-ctl "
+                f"--list-devices and camera_map.json")
+    _assert_not_black(cap, dev, logger)
+    logger(f"camera {dev} OK {got[0]}x{got[1]}")
+    return cap, crop
+
+
+def _assert_not_black(cap, dev, logger=print):
+    """Reject cameras delivering (near-)black streams.
+
+    The rig's BRIO color sensor failed by outputting pure-black MJPEG frames
+    while the device negotiated fine — every probe succeeded, every frame
+    ~0.0 mean. A black 'working' camera silently poisons datasets and the
+    vision pipeline, so open_camera fails LOUDLY instead."""
+    import numpy as np
+
+    means = []
+    for _ in range(10):
+        ok, frame = cap.read()
+        if ok:
+            means.append(float(np.asarray(frame).mean()))
+    if len(means) >= 5 and sum(means) / len(means) < 1.0:
+        cap.release()
+        raise RuntimeError(
+            f"camera {dev} delivers black frames (mean brightness "
+            f"{sum(means) / len(means):.2f} over {len(means)} frames). Check "
+            "the physical camera: lens cover, USB cable/port reseat, or "
+            "sensor failure — software-side controls were clean.")
+
+
+def crop_frame(frame, crop):
+    """Apply an open_camera() crop rect (no-op when crop is None)."""
+    if crop:
+        l, t, w, h = crop
+        return frame[t:t + h, l:l + w]
+    return frame
