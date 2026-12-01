@@ -179,11 +179,24 @@ env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
 # POLICY TRAINING — exact commands (GR00T N1.7 + Cosmos3-Edge, 2026-12-01)
 # ═══════════════════════════════════════════════════════════════════
 # BEFORE EITHER RUN:
-# 1. Record fresh demos on the CURRENT rig. Camera contract per checkpoint:
-#      Cosmos3 SO101-init : keys 'top' + 'wrist', capture 640x360, 30 fps
-#                           (3-view composed grid: wrist / top / blank pad)
-#      GR00T N1.7         : keys as recorded, but ALL cameras at ONE size
-#                           (640x480) — mixed resolutions crash the processor
+# 1. Camera capability — MEASURED 2026-12-01 (v4l2-ctl + real OpenCV captures):
+#      top   = Logicool BRIO      -> /dev/video0 (RGB). 640x360 MJPG@30 OK,
+#                                   640x480 MJPG@30 OK.  [video2 = same BRIO's
+#                                   IR node: GREY 340x340 only — never use]
+#      wrist = Microdia Vitade AF -> /dev/video4. 640x480 MJPG@30 OK.
+#                                   640x360 NOT SUPPORTED — driver SILENTLY
+#                                   falls back to 640x480, no error raised.
+#      /dev/video0-3 = BRIO nodes, video4-5 = wrist. Enumeration CHANGED
+#      (wrist used to be video0, top video2) — always pass indices explicitly;
+#      runtime defaults (top=2, wrist=0) currently resolve to the IR node!
+#      Contract per checkpoint:
+#      Cosmos3 SO101-init : keys 'top' + 'wrist' @ 640x360 — wrist cam can't
+#                           do 640x360 natively. Record 640x480 and CENTER-CROP
+#                           to 640x360 (keeps aspect; squashing 4:3->16:9 would
+#                           poison the input distribution), or swap the wrist
+#                           cam for one with 16:9 modes.
+#      GR00T N1.7         : ALL cameras at ONE size 640x480 — SUPPORTED as-is
+#                           (pass --camera-top 0 --camera-wrist 4).
 #    The old lego-block-2cam-2 data (up/front/wrist, discontinued front cam)
 #    matches NEITHER contract — do not reuse it for these trainings.
 # 2. Datasets: /home/vlad/datasets/<name>. Models: /home/vlad/models/.
