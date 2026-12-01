@@ -155,6 +155,191 @@ Browse the full list in the [Third-Party Robots & Teleoperators](https://hugging
 - **[T-Shirt Folding Experiment](https://huggingface.co/spaces/lerobot/robot-folding):** An end-to-end demonstration of folding t-shirts with LeRobot.
 - **[LeLab](https://github.com/huggingface/leLab):** A web interface for LeRobot — teleoperate, calibrate, record datasets, replay, and train your SO arm from the browser, no CLI required.
 
+## ROS2 + LeRobot → Splunk Telemetry Bridge
+
+This project adds a ROS2 node that bridges LeRobot robot telemetry to Cisco Splunk HEC, enabling real-time monitoring of robot joint states, system metrics, and policy inference latency.
+
+### Why Use This Bridge?
+
+The standalone `lerobot_splunk.py` script works for single-robot runs, but a ROS2 node integration enables:
+
+- **Simulation support**: Run in Gazebo/MoveIt2 and still stream telemetry to Splunk
+- **Multiple models**: Plug in different LeRobot policies (ACT, SmolVLA, GR00T, etc.) and compare telemetry
+- **ROS2-native workflow**: Integrate with existing `so101-ros-physical-ai` stack (teleop, recording, inference launch files)
+- **Real-time monitoring**: See joint violations, GPU utilization, and policy FPS live in Splunk
+
+### Architecture
+
+```
+ROS2 SO-101 Stack          LeRobot API          Splunk HEC
+│                          │                   │
+│  /joint_states ──────► │  Ros2SplunkBridge │──► TelemetryEvent ──► HEC
+│  /action_commands     │                   │  (joint positions, actions, violations)
+│  /inference_stats   │                   │
+│                       │                   │
+│  System stats (psutil) ──────►  system_stats event type
+```
+
+### Installation
+
+1. **Source ROS2** (Jazzy):
+
+```bash
+source /opt/ros/jazzy/setup.bash
+```
+
+2. **Run the bridge node**:
+
+```bash
+ros2 run lerobot_splunk_bridge ros2_splunk_bridge \
+  --ros-args -p splunk_hec_url:="http://<SPLUNK_HOST>:8088/services/collector/event" \
+  --ros-args -p splunk_hec_token:="<YOUR_HEC_TOKEN>" \
+  --ros-args -p session_name:="my_lerobot_session" \
+  --ros-args -p robot_port:="/dev/ttyACM0" \
+  --ros-args -p robot_id:="follower_arm" \
+  --ros-args -p camera_index:=2 \
+  --ros-args -p fps:=30.0
+```
+
+3. **Run your SO-101 ROS2 stack** (in a separate terminal):
+
+```bash
+ros2 launch so101_bringup teleop.launch.py
+ros2 launch so101_bringup recording_session.launch.py \
+  experiment_name:=pick_and_place \
+  task:="Pick up the cube and place it in the container."
+```
+
+### Customization
+
+#### Splunk Server Details
+
+All parameters are ROS2 parameters,可在 launch 或命令行设置:
+
+| Parameter | Default | Description |
+|---|---|---|
+| `splunk_hec_url` | `http://192.168.128.224:8088/services/collector/event` | Splunk HEC endpoint |
+| `splunk_hec_token` | `<YOUR_HEC_TOKEN>` | Splunk Authentication token |
+| `splunk_index` | `lerobot_telemetry` | Splunk index name |
+| `splunk_source` | `lerobot:jetson` | Splunk source field |
+| `splunk_sourcetype` | `lerobot:telemetry` | Splunk sourcetype field |
+
+You can set these in the `ros2 run` command with `--ros-args -p parameter_name:=value`, or create a launch file:
+
+```xml
+<!-- /home/vlad/lerobot-splunk/launch/splunk_bridge.launch.py -->
+<launch>
+  <node name="ros2_splunk_bridge" pkg="lerobot_splunk_bridge" type="ros2_splunk_bridge.py">
+    <parameter name="splunk_hec_url" value="http://my-splunk:8088/services/collector/event"/>
+    <parameter name="splunk_hec_token" value="my-token-from-splunk"/>
+    <parameter name="splunk_index" value="robot_telemetry"/>
+    <parameter name="session_name" value="so101_simulation"/>
+    <parameter name="robot_port" value="/dev/ttyACM0"/>
+    <parameter name="robot_id" value="follower_arm"/>
+    <parameter name="camera_index" value="2"/>
+    <parameter name="fps" value="30.0"/>
+  </node>
+</launch>
+```
+
+#### Plugging in Different LeRobot Models
+
+The bridge is model-agnostic — it forwards whatever LeRobot policy you're running. To test different models:
+
+1. **ACT (default, fastest)**: ```bash
+   lerobot-train --policy.type=act --policy.device=cuda
+   ```
+
+2. **SmolVLA (language-conditioned, multi-task)**:
+   ```bash
+   lerobot-train --policy.type=smolvla \
+     --policy.freeze_vision_encoder=false \
+     --policy.train_expert_only=false
+   ```
+
+3. **GR00T (NVIDIA's VLA)**:
+   ```bash
+   # Use the policy_server from so101-ros-physical-ai
+   ros2 run policy_server policy_server --ros-args -p repo_id:="gr00t/so101"
+   ```
+
+4. **Custom policy**: Implement your own `lerobot_policy_<name>` package and register it:
+   ```bash
+   pip install lerobot_robot_<name>
+   lerobot-record --robot.type=<robot_name> --dataset.repo_id=${HF_USER}/my-dataset
+   ```
+
+The bridge will automatically forward telemetry from whatever policy is active — no code changes needed.
+
+#### Adding Custom System Metrics
+
+The bridge currently collects CPU/RAM via `psutil`. To add GPU/jtop metrics (same as the original `lerobot_splunk.py`):
+
+1. Install `jetson-stats`: ```pip install jetson-stats```
+2. The `_collect_and_send_stats()` method can be extended to import `jtop` similarly to the original script
+3. GPU metrics will appear in Splunk as part of the `system_stats` event, with fields like `gpu_util_percent`, `gpu_mem_used_mb`, etc.
+
+### Example: Full Simulation + Inference Pipeline
+
+```bash
+# 1. Source ROS2
+source /opt/ros/jazzy/setup.bash
+
+# 2. Start the telemetry bridge
+ros2 run lerobot_splunk_bridge ros2_splunk_bridge \
+  --ros-args -p session_name:="so101_gr00t_test" \
+  --ros-args -p splunk_hec_url:="http://192.168.128.224:8088/services/collector/event" \
+  --ros-args -p splunk_hec_token:="<TOKEN>"
+
+# 3. Launch SO-101 in simulation with Gazebo
+ros2 launch so101_bringup simulator.launch.py hardware_type:=mock use_rviz:=false
+
+# 4. Run GR00T inference on the simulated SO-101
+ros2 launch so101_bringup inference.launch.py \
+  use_inference:=true \
+  repo_id:="legalaspro/act-so101-pick-place-cube-30hz-v1" \
+  use_rerun:=true
+
+# 5. Monitor in Splunk:
+# - Index: robot_telemetry (or your custom index)
+# - Sourcetype: lerobot:telemetry
+# - Search for: event_type=robot_step OR event_type=system_stats
+# - View joint violations, GPU utilization, policy FPS in real-time
+```
+
+### Splunk Dashboard Queries
+
+After running the bridge, you can create these Splunk queries:
+
+**Joint positions over time:**
+```spl
+index=lerobot_telemetry sourcetype=lerobot:telemetry event_type=robot_step
+| table _time episode step shoulder_pan shoulder_lift elbow_flex wrist_flex wrist_roll gripper
+| sort -_time
+```
+
+**Policy FPS & latency:**
+```spl
+index=lerobot_telemetry sourcetype=lerobot:telemetry event_type=robot_step
+| stats avg(policy_fps) as avg_fps avg(inference_latency_ms) as avg_latency by episode
+| sort -avg_fps
+```
+
+**System resource utilization:**
+```spl
+index=lerobot_telemetry sourcetype=lerobot:telemetry event_type=system_stats
+| stats avg(cpu_percent) as avg_cpu p95(gpu_util_percent) as gpu_p95 by _time
+| timechart span=30s avg_cpu gpu_p95
+```
+
+**Joint violations detection:**
+```spl
+index=lerobot_telemetry sourcetype=lerobot:telemetry event_type=robot_step
+| mvexpand joint_violations
+| table _time episode step motor position min max
+| where isnotnull(motor)
+```
+
 ## Citation
 
 If you use LeRobot in your project, please cite the GitHub repository to acknowledge the ongoing development and contributors:
