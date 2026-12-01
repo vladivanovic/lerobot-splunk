@@ -69,6 +69,12 @@ lerobot-record \
   --dataset.reset_time_s=15
 
   
+# RECORDING ON THIS RIG: use record_dataset.py — it pins cameras to the
+# camera_map by-id roles at 640x480 and derives the Cosmos3 640x360
+# crop-contract copy (--crop-contract, the exact crop inference applies).
+# The calibration id is 'vlad-lerobot' (NOT follower_arm — connect() then
+# blocks on a missing calibration file).
+
 # Check episode count and stats
 python3 -c "
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
@@ -151,29 +157,44 @@ python3 -c "from lerobot.configs.policies import PreTrainedConfig; c = PreTraine
 
 # Smoke test 1 — scripted path only, no policy load, arm never moves:
 env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
-  /home/vlad/miniconda3/envs/lerobot/bin/python agent_runtime_cosmos.py \
+  /home/vlad/venvs/lerobot07/bin/python agent_runtime_cosmos.py \
   --dry-run --test-instruction "wave"
 
 # Smoke test 2 — policy load + one inference chunk, still no arm movement
-# (dry-run). Cameras DO open: up=/dev/video2, wrist=/dev/video0.
+# (dry-run). Cameras DO open, by-id roles from camera_map.json; a camera
+# delivering black frames FAILS LOUDLY at open (open_camera guard — the
+# BRIO color sensor failure mode).
 # Expect: [cosmos] camera OK lines, no ValueError, and a policy_step event
 # in Splunk with backend=cosmos3_edge and a real inference latency.
 env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
-  /home/vlad/miniconda3/envs/lerobot/bin/python agent_runtime_cosmos.py \
+  /home/vlad/venvs/lerobot07/bin/python agent_runtime_cosmos.py \
   --dry-run --policy-path <ckpt> \
   --test-instruction "Put lego brick into the plate box"
 
 # Live run — drop --dry-run. Arm connects and moves to the look-up pose;
 # "wave" (voice or --test-instruction) runs the scripted choreography.
+# --events-endpoint mirrors every TelemetryEvent to the camera page (WS).
 env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
-  /home/vlad/miniconda3/envs/lerobot/bin/python agent_runtime_cosmos.py \
-  --policy-path <ckpt>
+  /home/vlad/venvs/lerobot07/bin/python agent_runtime_cosmos.py \
+  --policy-path <ckpt> --events-endpoint http://127.0.0.1:8765/event
 
-# KNOWN GAP (next dev step after a clean smoke test 2): in this runtime the
-# learned backend's actions are telemetry-only — select_action returns the
-# action chunk, but handle_instruction never sends it to the arm. Only the
-# scripted backend physically moves the arm today. Wiring chunk execution
-# (SO101-init config: chunk_size=32, n_action_steps=32) is the follow-up.
+# CHUNK EXECUTION (wired): the learned backend can now drive the arm.
+#   --enable-chunk-exec   policy actions actually move the arm (default OFF
+#                         = telemetry-only); keep --exec-chunks small (1-4)
+#                         on first live runs, watch Splunk robot_step.
+#   stop / freeze / halt  cancels mid-execution (voice, polled from the
+#                         audio thread); home / rest also returns to pose.
+#   --exec-chunks N       steps executed per chunk before re-observing.
+
+# ═══════════════════════════════════════════════════════════════════
+# SERVICES (systemd --user; units in deploy/, installed via systemctl link)
+# ═══════════════════════════════════════════════════════════════════
+#   lerobot-camera-page    enabled at boot; passive page :8765 (token-free,
+#                          cameras open lazily + idle-release after 10 s).
+#   lerobot-runtime-cosmos installed but NOT auto-enabled (it moves the arm).
+#     cp deploy/lerobot.env.example deploy/lerobot.env  # gitignored, fill token
+#     systemctl --user start lerobot-runtime-cosmos
+# Token lives ONLY in that env file / the shell environment.
 
 # ═══════════════════════════════════════════════════════════════════
 # POLICY TRAINING — exact commands (GR00T N1.7 + Cosmos3-Edge, 2026-12-01)
@@ -195,9 +216,10 @@ env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
 #      agent_runtime_cosmos.py resolves --camera-top/--camera-wrist through
 #      it (defaults "top"/"wrist"; also accepts an int index or /dev path).
 #      Hardware change: v4l2-ctl --list-devices, then edit camera_map.json.
-#      NOTE: agent_runtime.py (GR00T runtime) still uses raw indices with the
-#      old defaults ({"up": 2} = now the BRIO IR node) — adopt
-#      camera_utils.resolve_camera there before running it.
+#      NOTE: agent_runtime.py (GR00T runtime) is MIGRATED too: it takes
+#      --camera-up/--camera-wrist role keys (defaults "up"/"wrist") resolved
+#      through camera_map.json, opens via camera_utils.open_camera
+#      (probe + crop + black-stream guard) at the GR00T 640x480 contract.
 #      Contract per checkpoint:
 #      Cosmos3 SO101-init : keys 'top' + 'wrist' @ 640x360 — wrist cam can't
 #                           do 640x360 natively. Record 640x480 and CENTER-CROP
