@@ -232,11 +232,12 @@ class Cosmos3EdgePolicyBackend:
 
     def __init__(self, checkpoint: str, device: str = "cuda",
                  camera_indices: dict | None = None, logger=print,
-                 capture_size: tuple | None = None):
+                 capture_size: tuple | None = None, policy_fps: float = 30.0):
         import torch  # noqa: F401
         self.checkpoint = checkpoint
         self.device = device
         self.logger = logger
+        self.policy_fps = policy_fps
         self.camera_indices = {
             name: resolve_camera(spec)
             for name, spec in (camera_indices
@@ -258,6 +259,7 @@ class Cosmos3EdgePolicyBackend:
         import cv2
         from lerobot.configs.policies import PreTrainedConfig
         from lerobot.policies.factory import get_policy_class, make_pre_post_processors
+        from lerobot.configs.types import FeatureType, PolicyFeature
 
         cfg = PreTrainedConfig.from_pretrained(self.checkpoint)
         cfg.device = self.device
@@ -267,11 +269,33 @@ class Cosmos3EdgePolicyBackend:
                         "set policy.base_model_path to the local Cosmos3-Edge snapshot")
             raise FileNotFoundError(cfg.base_model_path)
 
+        # The official base ships without fps and camera features (they are
+        # dataset-defined at fine-tune time). A standalone runtime must apply
+        # the SO101 contract itself: --policy-fps, capture size (from the ckpt
+        # config when present, else the Cosmos3 640x360 fallback), 6-dim
+        # state/action per MOTOR_NAMES.
+        if getattr(cfg, "fps", None) is None:
+            cfg.fps = self.policy_fps
+            self.logger(f"checkpoint has no fps — using {cfg.fps}")
+        size = self.capture_size or self._capture_size_from_cfg(cfg)
+        if not getattr(cfg, "input_features", None):
+            h, w = size[1], size[0]
+            cams = [n for n in self.camera_indices]
+            cfg.input_features = {
+                **{f"observation.images.{n}":
+                   PolicyFeature(FeatureType.VISUAL, (3, h, w)) for n in cams},
+                "observation.state": PolicyFeature(FeatureType.STATE,
+                                                   (len(MOTOR_NAMES),)),
+            }
+            cfg.output_features = {"action": PolicyFeature(
+                FeatureType.ACTION, (len(MOTOR_NAMES),))}
+            self.logger(f"contract set: cameras {cams} @ {w}x{h}, "
+                        f"state/action dim {len(MOTOR_NAMES)}")
+
         # NOTE: make_policy(cfg) cannot be used here — with neither ds_meta
         # nor env_cfg it raises ValueError at the factory guard. Mirror its
         # pretrained branch instead: build via the policy class's
-        # from_pretrained, with features taken from the checkpoint's own
-        # config (the right source for a standalone inference runtime).
+        # from_pretrained with the (possibly augmented) config.
         policy_cls = get_policy_class(cfg.type)
         self.policy = policy_cls.from_pretrained(
             pretrained_name_or_path=self.checkpoint, config=cfg,
@@ -280,6 +304,21 @@ class Cosmos3EdgePolicyBackend:
         self.policy.eval()
         self.pre, self.post = make_pre_post_processors(
             cfg, pretrained_path=self.checkpoint)
+        # The serialized preprocessor steps carry the checkpoint-at-save-time
+        # values; base checkpoints (no dataset) serialize them empty/None.
+        # Patch every step to the runtime contract.
+        tok_dir = Path(self.checkpoint) / "tokenizer"
+        for step in self.pre.steps:
+            s = step[1] if isinstance(step, tuple) else step
+            if hasattr(s, "camera_keys"):
+                s.camera_keys = [f"observation.images.{n}" for n in self.camera_indices]
+                s.view_size = (size[1], size[0])
+            if getattr(s, "fps", None) is None:
+                s.fps = float(cfg.fps)
+            if getattr(s, "chunk_size", None) is None:
+                s.chunk_size = int(getattr(cfg, "chunk_size", 1) or 1)
+            if getattr(s, "tokenizer_name", None) is None and tok_dir.is_dir():
+                s.tokenizer_name = str(tok_dir)
 
         if self.capture_size is None:
             self.capture_size = self._capture_size_from_cfg(cfg)
@@ -594,6 +633,7 @@ class AgentRuntime:
                     # The SO101 contract expects cameras named 'top' + 'wrist'
                     camera_indices={"top": args.camera_top, "wrist": args.camera_wrist},
                     capture_size=None,  # derived from the checkpoint config
+                    policy_fps=args.policy_fps,
                     logger=lambda m: print(f"[cosmos] {m}"))
                 self.backends.append(self.cosmos)
                 print("[cosmos] backend enabled (loads on first instruction)")
@@ -859,6 +899,9 @@ def parse_args():
                          "(SAFETY: keep small on first live runs)")
     ap.add_argument("--exec-rate-hz", type=float, default=30.0,
                     help="control rate for chunk execution")
+    ap.add_argument("--policy-fps", type=float, default=30.0,
+                    help="fps applied when the checkpoint ships without one "
+                         "(official base: dataset-defined at fine-tune time)")
     ap.add_argument("--events-endpoint", default=None,
                     help="POST a mirror of every telemetry event to this URL, "
                          "e.g. http://127.0.0.1:8765/event (camera page)")
