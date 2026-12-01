@@ -37,10 +37,15 @@ SAFETY: an untrained checkpoint produces garbage motion — keep --exec-chunks
 small on first live runs. The robot config's max_relative_target=10 limits
 per-tick velocity; torque drops on disconnect.
 
-Note: the checkpoint must be a LeRobot-format Cosmos3-Edge policy for the
-SO-101 (e.g. the Cosmos3-Edge-Policy-SO101-init checkpoint). The base
-nvidia/Cosmos3-Edge foundation weights are not a controller on their own —
-they have no SO-101 action head until post-trained into a policy checkpoint.
+Note: --policy-path must be a LeRobot-format checkpoint of type
+cosmos3_edge. The official lerobot/Cosmos3-Edge base qualifies: it loads
+with its action head and returns valid 6-dim actions (proven on the Orin,
+2026-12-01) — but those actions are untrained for SO-101 tasks until the
+base is fine-tuned on SO-101 data, so expect garbage motion from it.
+The local Cosmos3-Edge-Policy-SO101-init copy does NOT work here: it is a
+different lineage (type 'cosmos3', cosmos-framework schema) and does not
+load through LeRobot's cosmos3_edge class. The raw nvidia/Cosmos3-Edge
+weights are not in LeRobot format at all.
 """
 
 import argparse
@@ -215,11 +220,12 @@ class ScriptedPolicy:
 class Cosmos3EdgePolicyBackend:
     """Cosmos3-Edge policy checkpoint (LeRobot format) driving the SO101.
 
-    Requires --policy-path pointing at a LeRobot-format Cosmos3-Edge policy
-    checkpoint for the SO-101 (e.g. Cosmos3-Edge-Policy-SO101-init, or a
-    checkpoint post-trained from lerobot/Cosmos3-Edge on SO101 data).
-    The base nvidia/Cosmos3-Edge weights alone cannot drive this arm —
-    they ship no SO-101 action head.
+    Requires --policy-path pointing at a LeRobot-format checkpoint of type
+    cosmos3_edge: the official lerobot/Cosmos3-Edge base (loads and infers,
+    but its actions are untrained for SO-101 until fine-tuned), or a
+    checkpoint fine-tuned from it on SO-101 data. The local
+    Cosmos3-Edge-Policy-SO101-init copy is a cosmos-framework lineage
+    (type 'cosmos3') and does not load through this class.
     """
 
     name = "cosmos3_edge"
@@ -585,7 +591,7 @@ class AgentRuntime:
             try:
                 self.cosmos = Cosmos3EdgePolicyBackend(
                     args.policy_path, device="cuda",
-                    # Checkpoint (SO101-init) expects cameras named 'top' + 'wrist'
+                    # The SO101 contract expects cameras named 'top' + 'wrist'
                     camera_indices={"top": args.camera_top, "wrist": args.camera_wrist},
                     capture_size=None,  # derived from the checkpoint config
                     logger=lambda m: print(f"[cosmos] {m}"))
@@ -689,7 +695,8 @@ class AgentRuntime:
         --dry-run the same path runs — full inference + camera reads — but
         commands are only printed.
 
-        SAFETY: an untrained checkpoint (e.g. SO101-init) produces garbage
+        SAFETY: an untrained checkpoint (e.g. the official base before
+        fine-tuning) produces garbage
         motion. Keep --exec-chunks small on first live runs; max_relative_
         target=10 on the robot config limits per-tick velocity."""
         args = self.args

@@ -138,11 +138,15 @@ python3 LeRobot-to-Splunk.py
 # load fixes are in (commit b230b980).
 
 # Prereqs:
-# 1. The LeRobot-format SO-101 policy checkpoint ON the Nano (it downloads to
-#    the AGX — copy it over, or hf download it on the Nano):
-#      Cosmos3-Edge-Policy-SO101-init   <- this is the one the script loads
-#    NOT nvidia/Cosmos3-Edge (base world model, no SO-101 action head — it
-#    cannot drive the arm) and NOT the DROID policy.
+# 1. A LeRobot-format checkpoint of type cosmos3_edge ON the Nano.
+#    The official lerobot/Cosmos3-Edge base is the one the script loads —
+#    PROVEN on the Orin 2026-12-01 (1188/1188 tensors, action head included,
+#    valid 6-dim actions). Its actions are UNTRAINED for SO-101 until
+#    fine-tuned on SO-101 data: telemetry/dry-run + small-budget chunk-exec
+#    only. NOT the local Cosmos3-Edge-Policy-SO101-init copy — different
+#    lineage (type 'cosmos3', cosmos-framework schema), it does not load
+#    through LeRobot at all. NOT the raw nvidia/Cosmos3-Edge weights
+#    (not LeRobot format) and NOT the DROID policy.
 # 2. LeRobot >= 0.7.0 in the env. cosmos3_edge only registers there; on
 #    0.6.x PreTrainedConfig dies with "unknown type". Upgrade the checkout,
 #    reinstall (pip install -e ".[feetech]"), expect the transformers pin
@@ -222,7 +226,7 @@ env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
 #      through camera_map.json, opens via camera_utils.open_camera
 #      (probe + crop + black-stream guard) at the GR00T 640x480 contract.
 #      Contract per checkpoint:
-#      Cosmos3 SO101-init : keys 'top' + 'wrist' @ 640x360 — wrist cam can't
+#      Cosmos3 SO101      : keys 'top' + 'wrist' @ 640x360 — wrist cam can't
 #                           do 640x360 natively. Record 640x480 and CENTER-CROP
 #                           to 640x360 (keeps aspect; squashing 4:3->16:9 would
 #                           poison the input distribution), or swap the wrist
@@ -265,23 +269,28 @@ cd /home/vlad/lerobot-splunk && systemd-run --user --scope -p MemoryMax=48G \
 # Log reading: updt_s is the real throughput (step 1 includes JIT warmup);
 # empty log + exit 137 = cgroup kill, check syslog oom_memcg.
 
-# ── Cosmos3-Edge → SO-101 (fine-tune the SO101-init checkpoint) ──────
+# ── Cosmos3-Edge → SO-101 (fine-tune the official lerobot base) ──────
 # env: /home/vlad/venvs/lerobot07 — the ONLY env with cosmos3_edge registered
 # (miniconda3/envs/lerobot is 0.6.1, groot only).
-# SO101-init contract: chunk_size=32, n_action_steps=32, action + state dim 6,
-# domain_id 8, cameras 'top'+'wrist' @ 640x360.
+# CORRECTED 2026-12-02: the fine-tune base is the official
+# lerobot/Cosmos3-Edge (type cosmos3_edge). The local
+# Cosmos3-Edge-Policy-SO101-init copy is a different lineage (type
+# 'cosmos3', cosmos-framework schema — only 33/68 fields shared) and
+# lerobot-train in this env cannot use it.
+# Base config defaults: chunk_size=16, n_action_steps=16, action + state
+# dim 6; SO101 contract cameras 'top'+'wrist' @ 640x360.
 # Cost anchor: official full FT ≈ 47 GB @ batch 32 on an 80 GB GPU. On the
 # 64 GB AGX: tiny batch + freeze_vision_encoder + gradient_checkpointing, or
 # rent (HF Jobs) and copy the checkpoint back.
 # NOT yet smoke-tested — run the steps=3 pass and read the log before a real run.
 
-# pre-flight (must print: cosmos3_edge)
-/home/vlad/venvs/lerobot07/bin/python -c "from lerobot.configs.policies import PreTrainedConfig; print(PreTrainedConfig.from_pretrained('/home/vlad/models/Cosmos3-Edge-Policy-SO101-init').type)"
+# pre-flight (must print: cosmos3_edge; a local snapshot path works too)
+/home/vlad/venvs/lerobot07/bin/python -c "from lerobot.configs.policies import PreTrainedConfig; print(PreTrainedConfig.from_pretrained('lerobot/Cosmos3-Edge').type)"
 
 cd /home/vlad/lerobot-splunk && systemd-run --user --scope -p MemoryMax=48G \
   env -u PYTHONPATH \
   /home/vlad/venvs/lerobot07/bin/lerobot-train \
-  --policy.path=/home/vlad/models/Cosmos3-Edge-Policy-SO101-init \
+  --policy.path=lerobot/Cosmos3-Edge \
   --dataset.repo_id=<repo_id> --dataset.root=/home/vlad/datasets/<dataset_dir> \
   --policy.device=cuda \
   --policy.push_to_hub=false \
@@ -293,6 +302,6 @@ cd /home/vlad/lerobot-splunk && systemd-run --user --scope -p MemoryMax=48G \
 
 # First run fetches the tokenizer processor from HF (geonmin-kim repo) — run
 # online; add HF_HUB_OFFLINE=1 only after one successful cached run.
-# --policy.path loads the stored config (camera keys/sizes, chunk 32); any
+# --policy.path loads the stored config (camera keys/sizes, chunk 16); any
 # --policy.* flag above overrides it.
 
