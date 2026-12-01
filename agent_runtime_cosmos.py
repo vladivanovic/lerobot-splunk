@@ -25,6 +25,17 @@ Usage:
     /home/vlad/miniconda3/envs/lerobot/bin/python agent_runtime_cosmos.py --dry-run
   ... --test-instruction "wave"      # inject an instruction without audio
   ... --policy-path /path/to/cosmos3_edge_so101_ckpt   # enable the Cosmos backend
+  ... --policy-path <ckpt> --enable-chunk-exec --exec-chunks 2 \
+        [--dry-run]                  # policy drives the arm (dry-run prints only)
+  ... --events-endpoint http://127.0.0.1:8765/event   # mirror events to the page
+
+Control words (before any backend): 'stop'/'freeze'/'halt' cancels in-flight
+policy execution; 'home'/'rest' also returns the arm to its rest pose. They
+work mid-execution too (polled from the audio thread).
+
+SAFETY: an untrained checkpoint produces garbage motion — keep --exec-chunks
+small on first live runs. The robot config's max_relative_target=10 limits
+per-tick velocity; torque drops on disconnect.
 
 Note: the checkpoint must be a LeRobot-format Cosmos3-Edge policy for the
 SO-101 (e.g. the Cosmos3-Edge-Policy-SO101-init checkpoint). The base
@@ -33,6 +44,7 @@ they have no SO-101 action head until post-trained into a policy checkpoint.
 """
 
 import argparse
+import dataclasses
 import json
 import logging
 import math
@@ -65,7 +77,7 @@ from lerobot_splunk import (  # noqa: E402
     AudioEvent,
     PolicyStepStats,
 )
-from camera_utils import resolve_camera  # noqa: E402
+from camera_utils import resolve_camera, open_camera, crop_frame  # noqa: E402
 
 MOTOR_NAMES = [
     "shoulder_pan", "shoulder_lift", "elbow_flex",
@@ -89,6 +101,20 @@ def clamp_pose(pose: dict) -> dict:
         lo, hi = SAFE_RANGES.get(motor, (-100.0, 100.0))
         out[motor] = max(lo, min(hi, float(val)))
     return out
+
+
+# Mid-execution control words (exact match on the lowercased instruction).
+STOP_WORDS = {"stop", "freeze", "halt", "stop moving"}
+HOME_WORDS = {"home", "rest", "go home"}
+
+
+def _post_event(url: str, payload: dict):
+    """Fire-and-forget event mirror for the camera page (never raises)."""
+    try:
+        import requests
+        requests.post(url, json=payload, timeout=0.5)
+    except Exception:
+        pass
 
 
 # ── Arm ──────────────────────────────────────────────────────────────────
@@ -200,7 +226,7 @@ class Cosmos3EdgePolicyBackend:
 
     def __init__(self, checkpoint: str, device: str = "cuda",
                  camera_indices: dict | None = None, logger=print,
-                 capture_size: tuple = (640, 360)):
+                 capture_size: tuple | None = None):
         import torch  # noqa: F401
         self.checkpoint = checkpoint
         self.device = device
@@ -210,12 +236,15 @@ class Cosmos3EdgePolicyBackend:
             for name, spec in (camera_indices
                                or {"top": "top", "wrist": "wrist"}).items()
         }
+        # None -> derived from the checkpoint's own image config in _load
+        # (configure, never hardcode); falls back to (640, 360).
         self.capture_size = capture_size
         self.policy = None
         self.pre = None
         self.post = None
         self.captures = {}
         self.chunk_index = 0
+        self.chunk_size = 1
         self._queue_step = 0
 
     def _load(self):
@@ -246,42 +275,35 @@ class Cosmos3EdgePolicyBackend:
         self.pre, self.post = make_pre_post_processors(
             cfg, pretrained_path=self.checkpoint)
 
+        if self.capture_size is None:
+            self.capture_size = self._capture_size_from_cfg(cfg)
+            self.logger(f"capture size from checkpoint config: "
+                        f"{self.capture_size[0]}x{self.capture_size[1]}")
+        self.chunk_size = int(getattr(self.policy.config, "chunk_size", 1) or 1)
+
         self._open_cameras(cv2)
 
+    @staticmethod
+    def _capture_size_from_cfg(cfg):
+        """Derive the camera capture size from the checkpoint's own image
+        feature config (configure, never hardcode). Falls back to (640, 360)."""
+        for attr in ("input_features", "image_features"):
+            feats = getattr(cfg, attr, None) or {}
+            for key, feat in feats.items():
+                if "images" in str(key):
+                    shape = getattr(feat, "shape", None)
+                    if shape and len(shape) == 3:
+                        return (int(shape[2]), int(shape[1]))  # (w, h)
+        return (640, 360)
+
     def _open_cameras(self, cv2):
-        """Open + probe every camera. UVC drivers silently fall back to the
-        nearest supported mode (the wrist Arducam has no 640x360 and delivers
-        640x480) — so read back the delivered size and center-crop to the
-        requested capture_size instead of feeding the policy a squashed frame."""
+        """Open + probe every camera (shared logic lives in camera_utils)."""
         self._crop = {}
-        for name, dev in self.camera_indices.items():
-            cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
-            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.capture_size[0])
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.capture_size[1])
-            ok, frame = cap.read()
-            if not ok:
-                cap.release()
-                raise RuntimeError(f"camera {dev} ({name}) failed to start")
-            got = (frame.shape[1], frame.shape[0])
-            want = (self.capture_size[0], self.capture_size[1])
-            if got == want:
-                self._crop[name] = None
-            elif got[0] >= want[0] and got[1] >= want[1]:
-                l = (got[0] - want[0]) // 2
-                t = (got[1] - want[1]) // 2
-                self._crop[name] = (l, t, want[0], want[1])
-                self.logger(f"camera '{name}' has no {want[0]}x{want[1]} mode — "
-                            f"delivering {got[0]}x{got[1]}, center-cropping to "
-                            f"{want[0]}x{want[1]}")
-            else:
-                cap.release()
-                raise RuntimeError(
-                    f"camera '{name}' ({dev}) delivers {got[0]}x{got[1]}, which "
-                    f"cannot produce the required {want[0]}x{want[1]} — check "
-                    f"v4l2-ctl --list-devices and camera_map.json")
+        for name, spec in self.camera_indices.items():
+            cap, crop = open_camera(spec, self.capture_size,
+                                    logger=self.logger)
             self.captures[name] = cap
-            self.logger(f"camera '{name}' ({dev}) OK {got[0]}x{got[1]}")
+            self._crop[name] = crop
 
     def handles(self, instruction: str) -> bool:
         # Cosmos handles any instruction it was trained on. Scripted keywords
@@ -303,10 +325,7 @@ class Cosmos3EdgePolicyBackend:
             if not ok or frame is None:
                 raise RuntimeError(f"camera '{name}' returned no frame")
             import cv2
-            crop = self._crop.get(name)
-            if crop:
-                l, t, w, h = crop
-                frame = frame[t:t + h, l:l + w]
+            frame = crop_frame(frame, self._crop.get(name))
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             batch[f"observation.images.{name}"] = \
                 torch.from_numpy(rgb).permute(2, 0, 1).float().unsqueeze(0)
@@ -472,6 +491,8 @@ class AgentRuntime:
 
         self.backends = []
         self.cosmos = None
+        self.audio = None
+        self._exec_cancel = threading.Event()
 
     # -- telemetry helpers -------------------------------------------------
     def _emit(self, event_type: str, *, audio: AudioEvent | None = None,
@@ -494,6 +515,12 @@ class AgentRuntime:
             trigger_id=self.trigger_id,
         )
         self.sender.enqueue(ev)
+        # Live event mirror for the camera page (fire-and-forget, never blocks)
+        endpoint = getattr(self.args, "events_endpoint", None)
+        if endpoint:
+            payload = dataclasses.asdict(ev)
+            threading.Thread(target=_post_event, args=(endpoint, payload),
+                             daemon=True).start()
 
     def _system_stats_loop(self):
         import psutil
@@ -560,7 +587,7 @@ class AgentRuntime:
                     args.policy_path, device="cuda",
                     # Checkpoint (SO101-init) expects cameras named 'top' + 'wrist'
                     camera_indices={"top": args.camera_top, "wrist": args.camera_wrist},
-                    capture_size=(640, 360),
+                    capture_size=None,  # derived from the checkpoint config
                     logger=lambda m: print(f"[cosmos] {m}"))
                 self.backends.append(self.cosmos)
                 print("[cosmos] backend enabled (loads on first instruction)")
@@ -571,9 +598,33 @@ class AgentRuntime:
                          name="system-stats").start()
 
     # -- instruction handling ------------------------------------------------
-    def handle_instruction(self, instruction: str, audio_event: AudioEvent | None):
-        """Route instruction -> backend -> execute -> telemetry."""
+    def handle_instruction(self, instruction: str, audio_event: AudioEvent | None,
+                           audio=None):
+        """Route instruction -> backend -> execute -> telemetry.
+
+        Control words run BEFORE any backend: 'stop' cancels in-flight policy
+        execution, 'home' additionally returns the arm to its rest pose."""
         instruction = (instruction or "").strip()
+        lowered = instruction.lower()
+
+        if lowered in STOP_WORDS:
+            self._exec_cancel.set()
+            print("[router] stop keyword — cancelling policy execution")
+            self._emit("instruction", audio=audio_event,
+                       raw_message="STOP keyword — policy execution cancelled")
+            self.trigger_id = None
+            return
+
+        if lowered in HOME_WORDS:
+            self._exec_cancel.set()
+            print("[router] home keyword — returning to rest pose")
+            if self.arm is not None and self.rest_pose:
+                self.arm.move_to(self.rest_pose, duration_s=2.0)
+            self._emit("instruction", audio=audio_event,
+                       raw_message="HOME keyword — returned to rest pose")
+            self.trigger_id = None
+            return
+
         chosen = None
         for backend in reversed(self.backends):  # Cosmos (if enabled) wins, except scripted keywords
             if backend.handles(instruction):
@@ -591,6 +642,14 @@ class AgentRuntime:
             return
 
         print(f"[router] '{instruction}' -> {chosen.name}")
+
+        # Chunk execution: the policy backend drives the arm through its
+        # action chunks (telemetry-only unless --enable-chunk-exec).
+        if self.args.enable_chunk_exec and isinstance(chosen, Cosmos3EdgePolicyBackend):
+            self._execute_policy_chunks(chosen, instruction, audio=audio)
+            self.trigger_id = None  # chain complete
+            return
+
         if isinstance(chosen, Cosmos3EdgePolicyBackend):
             chosen.set_state(self.arm.read() if self.arm else {})
 
@@ -622,6 +681,93 @@ class AgentRuntime:
                    robot=robot)
         self.trigger_id = None  # chain complete
 
+    def _execute_policy_chunks(self, backend, instruction: str, audio=None):
+        """Drive the arm from the policy's chunk queue: select_action per
+        control tick, clamp+send each 6-vector, telemetry per step. Runs until
+        the chunk budget is exhausted, a stop/home keyword lands mid-execution
+        (polled from the audio thread), or shutdown is requested. With
+        --dry-run the same path runs — full inference + camera reads — but
+        commands are only printed.
+
+        SAFETY: an untrained checkpoint (e.g. SO101-init) produces garbage
+        motion. Keep --exec-chunks small on first live runs; max_relative_
+        target=10 on the robot config limits per-tick velocity."""
+        args = self.args
+        self._exec_cancel.clear()
+        chunk_size = max(1, int(getattr(backend, "chunk_size", 1)))
+        total_steps = max(1, args.exec_chunks) * chunk_size
+        rate = max(1.0, float(args.exec_rate_hz))
+        print(f"[exec] driving arm from '{backend.name}': {args.exec_chunks} "
+              f"chunk(s) x {chunk_size} steps @ {rate} Hz — say 'stop' to interrupt")
+        t_start = time.time()
+        executed = 0
+        for step in range(total_steps):
+            if not self.running or self._exec_cancel.is_set():
+                print(f"[exec] cancelled after {executed} step(s)")
+                break
+            # Stop/home keywords can land mid-execution via the audio thread
+            if audio is not None and audio.speech.is_set():
+                audio.speech.clear()
+                text = (audio.instruction or "").strip().lower()
+                self.trigger_id = audio.trigger_id or self.trigger_id
+                if text in STOP_WORDS:
+                    self._emit("instruction", audio=AudioEvent(
+                        stage="stop_keyword", transcript=text,
+                        matched_phrase=args.wake_word, rms=audio.rms,
+                        threshold=audio.threshold, device=args.mic_device),
+                        raw_message="STOP keyword mid-execution — cancelled")
+                    print("[exec] stop keyword — cancelling")
+                    break
+                if text in HOME_WORDS:
+                    self._emit("instruction", audio=AudioEvent(
+                        stage="home_keyword", transcript=text,
+                        matched_phrase=args.wake_word, rms=audio.rms,
+                        threshold=audio.threshold, device=args.mic_device),
+                        raw_message="HOME keyword mid-execution — cancelled")
+                    print("[exec] home keyword — cancelling")
+                    break
+                print(f"[exec] ignoring mid-execution instruction: '{text}'")
+            try:
+                state = self.arm.read() if self.arm else {}
+                backend.set_state(state)
+                t0 = time.time()
+                result = backend.select_action(instruction)
+                latency_ms = round((time.time() - t0) * 1000.0, 2)
+            except Exception as e:
+                print(f"[exec] policy error at step {step}: {e}")
+                break
+            pose = dict(zip(MOTOR_NAMES, result.action_vector))
+            if self.arm is not None and not args.dry_run:
+                self.arm.send(pose)  # clamp_pose inside send()
+            else:
+                print(f"[exec][dry] step {step}: "
+                      + ", ".join(f"{m}={v:.1f}" for m, v in pose.items()))
+            executed += 1
+            joints = self.arm.read() if self.arm else {}
+            robot = RobotObservation(
+                episode=0, step=step // chunk_size,
+                joint_positions={m: round(joints.get(m, 0.0), 4)
+                                 for m in MOTOR_NAMES if m in joints},
+                gripper_position=joints.get("gripper"),
+                action_vector=result.action_vector,
+                inference_latency_ms=latency_ms,
+                policy_fps=round(1000.0 / latency_ms, 2) if latency_ms > 0 else None,
+                joint_violations={},
+            )
+            self._emit("policy_step",
+                       policy=PolicyStepStats(
+                           policy_backend=result.backend,
+                           checkpoint=args.policy_path or "scripted",
+                           embodiment_tag="so101",
+                           task_instruction=instruction,
+                           chunk_index=step // chunk_size,
+                           chunk_step=result.chunk_step,
+                           raw_action=result.raw_action,
+                           commanded_action=result.action_vector),
+                       robot=robot)
+            time.sleep(1.0 / rate)
+        print(f"[exec] done: {executed} step(s) in {time.time() - t_start:.1f}s")
+
     # -- main loop ------------------------------------------------------------
     def run(self):
         args = self.args
@@ -637,6 +783,7 @@ class AgentRuntime:
                                                           raw_message=aevt.stage)),
                 logger=print)
             audio.start()
+        self.audio = audio
 
         def shutdown(signum, _):
             self.running = False
@@ -654,7 +801,7 @@ class AgentRuntime:
                                       matched_phrase=args.wake_word,
                                       rms=audio.rms, threshold=audio.threshold,
                                       device=args.mic_device)
-                    self.handle_instruction(audio.instruction, aevt)
+                    self.handle_instruction(audio.instruction, aevt, audio=audio)
                 time.sleep(0.05)
         finally:
             print("[runtime] shutting down ...")
@@ -697,6 +844,17 @@ def parse_args():
                          "an int /dev/videoN index, or a /dev path")
     ap.add_argument("--look-up-lift-abs", type=float, default=-95.0)
     ap.add_argument("--look-up-elbow-abs", type=float, default=95.0)
+    ap.add_argument("--enable-chunk-exec", action="store_true",
+                    help="let the policy backend drive the arm through its "
+                         "action chunks (default: telemetry only)")
+    ap.add_argument("--exec-chunks", type=int, default=2,
+                    help="chunk budget per instruction when chunk-exec is on "
+                         "(SAFETY: keep small on first live runs)")
+    ap.add_argument("--exec-rate-hz", type=float, default=30.0,
+                    help="control rate for chunk execution")
+    ap.add_argument("--events-endpoint", default=None,
+                    help="POST a mirror of every telemetry event to this URL, "
+                         "e.g. http://127.0.0.1:8765/event (camera page)")
     return ap.parse_args()
 
 
