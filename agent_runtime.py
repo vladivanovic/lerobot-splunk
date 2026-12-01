@@ -56,6 +56,7 @@ from lerobot_splunk import (  # noqa: E402
     AudioEvent,
     PolicyStepStats,
 )
+from camera_utils import open_camera, crop_frame  # noqa: E402
 
 MOTOR_NAMES = [
     "shoulder_pan", "shoulder_lift", "elbow_flex",
@@ -186,12 +187,14 @@ class GrootPolicyBackend:
     name = "gr00t_n1_7"
 
     def __init__(self, checkpoint: str, device: str = "cuda",
-                 camera_indices: dict | None = None, logger=print):
+                 camera_roles: dict | None = None, logger=print):
         import torch  # noqa: F401
         self.checkpoint = checkpoint
         self.device = device
         self.logger = logger
-        self.camera_indices = camera_indices or {"up": 2, "wrist": 0}
+        # Role keys resolved through camera_map.json (by-id symlinks) —
+        # numeric indices reshuffle on reboot and must never be defaults.
+        self.camera_roles = camera_roles or {"up": "up", "wrist": "wrist"}
         self.policy = None
         self.pre = None
         self.post = None
@@ -227,17 +230,14 @@ class GrootPolicyBackend:
         self.pre, self.post = make_pre_post_processors(
             cfg, pretrained_path=self.checkpoint)
 
-        for name, idx in self.camera_indices.items():
-            cap = cv2.VideoCapture(idx, cv2.CAP_V4L2)
-            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-            ok, frame = cap.read()
-            if not ok:
-                cap.release()
-                raise RuntimeError(f"camera {idx} ({name}) failed to start")
-            self.captures[name] = cap
-            self.logger(f"camera '{name}' (/dev/video{idx}) OK {frame.shape[1]}x{frame.shape[0]}")
+        # GR00T N1.7 camera contract: 640x480 — both rig cams deliver it
+        # natively; open_camera also fails loudly on black streams.
+        from camera_utils import load_camera_map
+        cams = load_camera_map()
+        for name, role in self.camera_roles.items():
+            spec = cams.get(role, role)
+            cap, crop = open_camera(spec, (640, 480), logger=self.logger)
+            self.captures[name] = (cap, crop)
 
     def handles(self, instruction: str) -> bool:
         # GR00T handles any instruction it was trained on. Scripted keywords
@@ -254,11 +254,12 @@ class GrootPolicyBackend:
             self._load()
         # Observation from live cameras + current joint state
         batch = {"task": [instruction.strip()]}
-        for name, cap in self.captures.items():
+        for name, (cap, crop) in self.captures.items():
             ok, frame = cap.read()
             if not ok or frame is None:
                 raise RuntimeError(f"camera '{name}' returned no frame")
             import cv2
+            frame = crop_frame(frame, crop)
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             batch[f"observation.images.{name}"] = \
                 torch.from_numpy(rgb).permute(2, 0, 1).float().unsqueeze(0)
@@ -510,7 +511,7 @@ class AgentRuntime:
             try:
                 self.groot = GrootPolicyBackend(
                     args.policy_path, device="cuda",
-                    camera_indices={"up": args.camera_up, "wrist": args.camera_wrist},
+                    camera_roles={"up": args.camera_up, "wrist": args.camera_wrist},
                     logger=lambda m: print(f"[gr00t] {m}"))
                 self.backends.append(self.groot)
                 print("[gr00t] backend enabled (loads on first instruction)")
@@ -636,8 +637,12 @@ def parse_args():
                     help="inject one instruction at startup (no audio needed)")
     ap.add_argument("--policy-path", default=None,
                     help="fine-tuned GR00T checkpoint dir (enables GR00T backend)")
-    ap.add_argument("--camera-up", type=int, default=2)
-    ap.add_argument("--camera-wrist", type=int, default=0)
+    ap.add_argument("--camera-up", default="up",
+                    help="camera role key from camera_map.json (by-id) or an "
+                         "explicit /dev path; integers accepted but discouraged")
+    ap.add_argument("--camera-wrist", default="wrist",
+                    help="camera role key from camera_map.json (by-id) or an "
+                         "explicit /dev path; integers accepted but discouraged")
     ap.add_argument("--look-up-lift-abs", type=float, default=-95.0)
     ap.add_argument("--look-up-elbow-abs", type=float, default=95.0)
     return ap.parse_args()
