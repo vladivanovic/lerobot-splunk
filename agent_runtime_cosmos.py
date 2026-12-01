@@ -65,6 +65,7 @@ from lerobot_splunk import (  # noqa: E402
     AudioEvent,
     PolicyStepStats,
 )
+from camera_utils import resolve_camera  # noqa: E402
 
 MOTOR_NAMES = [
     "shoulder_pan", "shoulder_lift", "elbow_flex",
@@ -198,12 +199,18 @@ class Cosmos3EdgePolicyBackend:
     name = "cosmos3_edge"
 
     def __init__(self, checkpoint: str, device: str = "cuda",
-                 camera_indices: dict | None = None, logger=print):
+                 camera_indices: dict | None = None, logger=print,
+                 capture_size: tuple = (640, 360)):
         import torch  # noqa: F401
         self.checkpoint = checkpoint
         self.device = device
         self.logger = logger
-        self.camera_indices = camera_indices or {"top": 2, "wrist": 0}
+        self.camera_indices = {
+            name: resolve_camera(spec)
+            for name, spec in (camera_indices
+                               or {"top": "top", "wrist": "wrist"}).items()
+        }
+        self.capture_size = capture_size
         self.policy = None
         self.pre = None
         self.post = None
@@ -239,17 +246,42 @@ class Cosmos3EdgePolicyBackend:
         self.pre, self.post = make_pre_post_processors(
             cfg, pretrained_path=self.checkpoint)
 
-        for name, idx in self.camera_indices.items():
-            cap = cv2.VideoCapture(idx, cv2.CAP_V4L2)
+        self._open_cameras(cv2)
+
+    def _open_cameras(self, cv2):
+        """Open + probe every camera. UVC drivers silently fall back to the
+        nearest supported mode (the wrist Arducam has no 640x360 and delivers
+        640x480) — so read back the delivered size and center-crop to the
+        requested capture_size instead of feeding the policy a squashed frame."""
+        self._crop = {}
+        for name, dev in self.camera_indices.items():
+            cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.capture_size[0])
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.capture_size[1])
             ok, frame = cap.read()
             if not ok:
                 cap.release()
-                raise RuntimeError(f"camera {idx} ({name}) failed to start")
+                raise RuntimeError(f"camera {dev} ({name}) failed to start")
+            got = (frame.shape[1], frame.shape[0])
+            want = (self.capture_size[0], self.capture_size[1])
+            if got == want:
+                self._crop[name] = None
+            elif got[0] >= want[0] and got[1] >= want[1]:
+                l = (got[0] - want[0]) // 2
+                t = (got[1] - want[1]) // 2
+                self._crop[name] = (l, t, want[0], want[1])
+                self.logger(f"camera '{name}' has no {want[0]}x{want[1]} mode — "
+                            f"delivering {got[0]}x{got[1]}, center-cropping to "
+                            f"{want[0]}x{want[1]}")
+            else:
+                cap.release()
+                raise RuntimeError(
+                    f"camera '{name}' ({dev}) delivers {got[0]}x{got[1]}, which "
+                    f"cannot produce the required {want[0]}x{want[1]} — check "
+                    f"v4l2-ctl --list-devices and camera_map.json")
             self.captures[name] = cap
-            self.logger(f"camera '{name}' (/dev/video{idx}) OK {frame.shape[1]}x{frame.shape[0]}")
+            self.logger(f"camera '{name}' ({dev}) OK {got[0]}x{got[1]}")
 
     def handles(self, instruction: str) -> bool:
         # Cosmos handles any instruction it was trained on. Scripted keywords
@@ -271,6 +303,10 @@ class Cosmos3EdgePolicyBackend:
             if not ok or frame is None:
                 raise RuntimeError(f"camera '{name}' returned no frame")
             import cv2
+            crop = self._crop.get(name)
+            if crop:
+                l, t, w, h = crop
+                frame = frame[t:t + h, l:l + w]
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             batch[f"observation.images.{name}"] = \
                 torch.from_numpy(rgb).permute(2, 0, 1).float().unsqueeze(0)
@@ -522,7 +558,9 @@ class AgentRuntime:
             try:
                 self.cosmos = Cosmos3EdgePolicyBackend(
                     args.policy_path, device="cuda",
+                    # Checkpoint (SO101-init) expects cameras named 'top' + 'wrist'
                     camera_indices={"top": args.camera_top, "wrist": args.camera_wrist},
+                    capture_size=(640, 360),
                     logger=lambda m: print(f"[cosmos] {m}"))
                 self.backends.append(self.cosmos)
                 print("[cosmos] backend enabled (loads on first instruction)")
@@ -649,11 +687,14 @@ def parse_args():
     ap.add_argument("--policy-path", default=None,
                     help="LeRobot-format Cosmos3-Edge SO-101 policy checkpoint "
                          "(dir or hub id; enables the Cosmos backend)")
-    ap.add_argument("--camera-top", "--camera-up", type=int, default=2,
+    ap.add_argument("--camera-top", "--camera-up", type=str, default="top",
                     dest="camera_top",
-                    help="top camera device index (SO101-init expects 'top'; "
-                         "--camera-up kept as an alias)")
-    ap.add_argument("--camera-wrist", type=int, default=0)
+                    help="top camera: role key from camera_map.json (default), "
+                         "an int /dev/videoN index, or a /dev path "
+                         "(--camera-up kept as an alias)")
+    ap.add_argument("--camera-wrist", type=str, default="wrist",
+                    help="wrist camera: role key from camera_map.json (default), "
+                         "an int /dev/videoN index, or a /dev path")
     ap.add_argument("--look-up-lift-abs", type=float, default=-95.0)
     ap.add_argument("--look-up-elbow-abs", type=float, default=95.0)
     return ap.parse_args()

@@ -183,12 +183,21 @@ env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
 #      top   = Logicool BRIO      -> /dev/video0 (RGB). 640x360 MJPG@30 OK,
 #                                   640x480 MJPG@30 OK.  [video2 = same BRIO's
 #                                   IR node: GREY 340x340 only — never use]
-#      wrist = Microdia Vitade AF -> /dev/video4. 640x480 MJPG@30 OK.
-#                                   640x360 NOT SUPPORTED — driver SILENTLY
-#                                   falls back to 640x480, no error raised.
+#      wrist = Arducam USB cam (Sonix/Microdia bridge chip 0c45:6366, serial
+#              SN0001) -> /dev/video4. 640x480 MJPG@30 OK. NO 640x360 mode —
+#              the driver SILENTLY falls back to 640x480 (no error); the
+#              runtime detects this and center-crops to 640x360 automatically.
 #      /dev/video0-3 = BRIO nodes, video4-5 = wrist. Enumeration CHANGED
-#      (wrist used to be video0, top video2) — always pass indices explicitly;
-#      runtime defaults (top=2, wrist=0) currently resolve to the IR node!
+#      (wrist used to be video0, top video2) and RESHUFFLES on every
+#      reboot/re-plug — indices are never stored anywhere:
+#      camera_map.json pins roles ("top"/"wrist") to /dev/v4l/by-id symlinks
+#      (device-serial-pinned; stable across reboots AND port moves).
+#      agent_runtime_cosmos.py resolves --camera-top/--camera-wrist through
+#      it (defaults "top"/"wrist"; also accepts an int index or /dev path).
+#      Hardware change: v4l2-ctl --list-devices, then edit camera_map.json.
+#      NOTE: agent_runtime.py (GR00T runtime) still uses raw indices with the
+#      old defaults ({"up": 2} = now the BRIO IR node) — adopt
+#      camera_utils.resolve_camera there before running it.
 #      Contract per checkpoint:
 #      Cosmos3 SO101-init : keys 'top' + 'wrist' @ 640x360 — wrist cam can't
 #                           do 640x360 natively. Record 640x480 and CENTER-CROP
