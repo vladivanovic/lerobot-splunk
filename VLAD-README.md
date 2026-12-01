@@ -173,5 +173,81 @@ env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
 # learned backend's actions are telemetry-only — select_action returns the
 # action chunk, but handle_instruction never sends it to the arm. Only the
 # scripted backend physically moves the arm today. Wiring chunk execution
-# (Cosmos3 config: chunk_size=16, n_action_steps=16) is the follow-up.
+# (SO101-init config: chunk_size=32, n_action_steps=32) is the follow-up.
+
+# ═══════════════════════════════════════════════════════════════════
+# POLICY TRAINING — exact commands (GR00T N1.7 + Cosmos3-Edge, 2026-12-01)
+# ═══════════════════════════════════════════════════════════════════
+# BEFORE EITHER RUN:
+# 1. Record fresh demos on the CURRENT rig. Camera contract per checkpoint:
+#      Cosmos3 SO101-init : keys 'top' + 'wrist', capture 640x360, 30 fps
+#                           (3-view composed grid: wrist / top / blank pad)
+#      GR00T N1.7         : keys as recorded, but ALL cameras at ONE size
+#                           (640x480) — mixed resolutions crash the processor
+#    The old lego-block-2cam-2 data (up/front/wrist, discontinued front cam)
+#    matches NEITHER contract — do not reuse it for these trainings.
+# 2. Datasets: /home/vlad/datasets/<name>. Models: /home/vlad/models/.
+# 3. Smoke every command with --steps=3 first; read the log, then scale.
+# 4. ALWAYS the systemd-run wrapper — the Hermes worker cgroup OOM-kills
+#    training at ~4 GB (exit 137, silent, empty log).
+
+# ── GR00T N1.7 (LoRA; validated end-to-end on this Orin) ─────────────
+# env: miniconda3/envs/lerobot (lerobot 0.6.1 — the validated recipe env).
+# The gated-tokenizer mirror (nvidia/Cosmos-Reason2-2B) is already in the HF
+# cache; HF_HUB_OFFLINE=1 is required or it 403s on the gated repo.
+# Measured: 0.6 s/step, 15.7 GB RSS @ LoRA r=32, batch 1, one 640x480 camera.
+# Full fine-tune (drop the --peft.* flags) = different memory regime → rent.
+
+cd /home/vlad/lerobot-splunk && systemd-run --user --scope -p MemoryMax=48G \
+  env -u PYTHONPATH HF_HUB_OFFLINE=1 \
+  /home/vlad/miniconda3/envs/lerobot/bin/lerobot-train \
+  --policy.type=groot \
+  --policy.base_model_path=/home/vlad/models/models--nvidia--GR00T-N1.7-3B/snapshots/2fc962b973bccdd5d8ce4f67cc63b264d6886495 \
+  --policy.pretrained_path=/home/vlad/models/models--nvidia--GR00T-N1.7-3B/snapshots/2fc962b973bccdd5d8ce4f67cc63b264d6886495 \
+  --policy.embodiment_tag=new_embodiment \
+  --policy.device=cuda \
+  --policy.push_to_hub=false \
+  --peft.method_type=LORA --peft.r=32 \
+  --peft.target_modules='["q_proj","k_proj","v_proj","o_proj"]' \
+  --dataset.repo_id=<repo_id> --dataset.root=/home/vlad/datasets/<dataset_dir> \
+  --batch_size=1 --steps=3 --save_freq=999 --log_freq=1 \
+  --output_dir=outputs/train/gr00t-<name> --wandb.enable=false \
+  > /home/vlad/.hermes/cache/scratch/gr00t-<name>.log 2>&1
+
+# → adapter-only ckpt (~85 MB) at outputs/train/gr00t-<name>/checkpoints/<step>/pretrained_model/
+# Monitor: tail -f /home/vlad/.hermes/cache/scratch/gr00t-<name>.log
+# (always redirect to a file — piping through tail swallows output if killed)
+# Log reading: updt_s is the real throughput (step 1 includes JIT warmup);
+# empty log + exit 137 = cgroup kill, check syslog oom_memcg.
+
+# ── Cosmos3-Edge → SO-101 (fine-tune the SO101-init checkpoint) ──────
+# env: /home/vlad/venvs/lerobot07 — the ONLY env with cosmos3_edge registered
+# (miniconda3/envs/lerobot is 0.6.1, groot only).
+# SO101-init contract: chunk_size=32, n_action_steps=32, action + state dim 6,
+# domain_id 8, cameras 'top'+'wrist' @ 640x360.
+# Cost anchor: official full FT ≈ 47 GB @ batch 32 on an 80 GB GPU. On the
+# 64 GB AGX: tiny batch + freeze_vision_encoder + gradient_checkpointing, or
+# rent (HF Jobs) and copy the checkpoint back.
+# NOT yet smoke-tested — run the steps=3 pass and read the log before a real run.
+
+# pre-flight (must print: cosmos3_edge)
+/home/vlad/venvs/lerobot07/bin/python -c "from lerobot.configs.policies import PreTrainedConfig; print(PreTrainedConfig.from_pretrained('/home/vlad/models/Cosmos3-Edge-Policy-SO101-init').type)"
+
+cd /home/vlad/lerobot-splunk && systemd-run --user --scope -p MemoryMax=48G \
+  env -u PYTHONPATH \
+  /home/vlad/venvs/lerobot07/bin/lerobot-train \
+  --policy.path=/home/vlad/models/Cosmos3-Edge-Policy-SO101-init \
+  --dataset.repo_id=<repo_id> --dataset.root=/home/vlad/datasets/<dataset_dir> \
+  --policy.device=cuda \
+  --policy.push_to_hub=false \
+  --policy.freeze_vision_encoder=true \
+  --policy.gradient_checkpointing=true \
+  --batch_size=1 --steps=3 --save_freq=999 --log_freq=1 \
+  --output_dir=outputs/train/cosmos3-<name> --wandb.enable=false \
+  > /home/vlad/.hermes/cache/scratch/cosmos3-<name>.log 2>&1
+
+# First run fetches the tokenizer processor from HF (geonmin-kim repo) — run
+# online; add HF_HUB_OFFLINE=1 only after one successful cached run.
+# --policy.path loads the stored config (camera keys/sizes, chunk 32); any
+# --policy.* flag above overrides it.
 
