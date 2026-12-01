@@ -1,0 +1,20 @@
+[Unit]
+Description=SO-101 Cosmos3 agent runtime (voice -> policy -> arm, Splunk telemetry)
+After=network-online.target
+
+[Service]
+EnvironmentFile=%h/lerobot-splunk/deploy/lerobot.env
+ExecStart=/home/vlad/venvs/lerobot07/bin/python /home/vlad/lerobot-splunk/agent_runtime_cosmos.py \
+  --events-endpoint http://127.0.0.1:8765/event
+WorkingDirectory=%h/lerobot-splunk
+Restart=on-failure
+RestartSec=5
+UnsetEnvironment=PYTHONPATH
+# SAFETY: this unit MOVES THE ARM on voice commands and loads the policy on
+# first instruction. It is intentionally NOT enabled by default — start it
+# manually (systemctl --user start lerobot-runtime-cosmos) when you want the
+# rig live. Add --enable-chunk-exec to ExecStart once a trained checkpoint
+# exists; keep --exec-chunks small on first live runs.
+
+[Install]
+WantedBy=default.target

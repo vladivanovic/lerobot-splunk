@@ -1,0 +1,14 @@
+[Unit]
+Description=SO-101 camera page (dual MJPEG + telemetry overlay)
+After=network-online.target
+
+[Service]
+ExecStart=/home/vlad/miniconda3/envs/lerobot/bin/python /home/vlad/lerobot-splunk/camera_page.py --port 8765
+Restart=on-failure
+RestartSec=3
+# No token needed: the page never talks to Splunk.
+# Cameras open lazily per viewer and release after 10s idle, so this unit
+# can coexist with manual runtime runs.
+
+[Install]
+WantedBy=default.target
