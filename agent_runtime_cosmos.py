@@ -364,13 +364,22 @@ class Cosmos3EdgePolicyBackend:
         return (640, 360)
 
     def _open_cameras(self, cv2):
-        """Open + probe every camera (shared logic lives in camera_utils)."""
+        """Open + probe every camera (shared logic lives in camera_utils).
+
+        Roles may resolve to the SAME physical device (e.g. a one-camera rig
+        or a dead second camera) — V4L2 rejects a second consumer, so open
+        one capture per unique device and share it across roles."""
         self._crop = {}
-        for name, spec in self.camera_indices.items():
-            cap, crop = open_camera(spec, self.capture_size,
-                                    logger=self.logger)
-            self.captures[name] = cap
-            self._crop[name] = crop
+        self._cap_by_dev: dict[str, object] = {}
+        self._role_dev: dict[str, str] = {}
+        for name, dev in self.camera_indices.items():
+            if dev not in self._cap_by_dev:
+                cap, crop = open_camera(dev, self.capture_size,
+                                        logger=self.logger)
+                self._cap_by_dev[dev] = (cap, crop)
+            self._role_dev[name] = dev
+            self._crop[name] = self._cap_by_dev[dev][1]
+        self.captures = {dev: cap for dev, (cap, _) in self._cap_by_dev.items()}
 
     def handles(self, instruction: str) -> bool:
         # Cosmos handles any instruction it was trained on. Scripted keywords
@@ -385,20 +394,24 @@ class Cosmos3EdgePolicyBackend:
         import torch
         if self.policy is None:
             self._load()
-        # Observation from live cameras + current joint state
+        # Observation from live cameras + current joint state. One physical
+        # read per unique device per step; roles sharing a device reuse it.
         batch = {"task": [instruction.strip()]}
-        for name, cap in self.captures.items():
+        import cv2
+        frames = {}
+        for dev, (cap, crop) in self._cap_by_dev.items():
             ok, frame = cap.read()
             if not ok or frame is None:
-                raise RuntimeError(f"camera '{name}' returned no frame")
-            import cv2
-            frame = crop_frame(frame, self._crop.get(name))
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                raise RuntimeError(f"camera {dev} returned no frame")
+            frames[dev] = crop_frame(frame, crop)
+        for name, dev in self._role_dev.items():
+            rgb = cv2.cvtColor(frames[dev], cv2.COLOR_BGR2RGB)
             batch[f"observation.images.{name}"] = \
                 torch.from_numpy(rgb).permute(2, 0, 1).float().unsqueeze(0)
-        # joints fed by the runtime via set_state()
+        # joints fed by the runtime via set_state() — [B, state_dim] (2-dim),
+        # matching the video tensors' [B, C, H, W] batch dim
         batch["observation.state"] = torch.tensor(
-            np.array([self._state]), dtype=torch.float32).unsqueeze(0)
+            np.asarray(self._state, dtype=np.float32)).unsqueeze(0)
 
         t0 = time.time()
         proc = self.pre(batch)
