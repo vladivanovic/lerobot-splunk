@@ -203,7 +203,7 @@ class Cosmos3EdgePolicyBackend:
         self.checkpoint = checkpoint
         self.device = device
         self.logger = logger
-        self.camera_indices = camera_indices or {"up": 2, "wrist": 0}
+        self.camera_indices = camera_indices or {"top": 2, "wrist": 0}
         self.policy = None
         self.pre = None
         self.post = None
@@ -522,7 +522,7 @@ class AgentRuntime:
             try:
                 self.cosmos = Cosmos3EdgePolicyBackend(
                     args.policy_path, device="cuda",
-                    camera_indices={"up": args.camera_up, "wrist": args.camera_wrist},
+                    camera_indices={"top": args.camera_top, "wrist": args.camera_wrist},
                     logger=lambda m: print(f"[cosmos] {m}"))
                 self.backends.append(self.cosmos)
                 print("[cosmos] backend enabled (loads on first instruction)")
@@ -649,7 +649,10 @@ def parse_args():
     ap.add_argument("--policy-path", default=None,
                     help="LeRobot-format Cosmos3-Edge SO-101 policy checkpoint "
                          "(dir or hub id; enables the Cosmos backend)")
-    ap.add_argument("--camera-up", type=int, default=2)
+    ap.add_argument("--camera-top", "--camera-up", type=int, default=2,
+                    dest="camera_top",
+                    help="top camera device index (SO101-init expects 'top'; "
+                         "--camera-up kept as an alias)")
     ap.add_argument("--camera-wrist", type=int, default=0)
     ap.add_argument("--look-up-lift-abs", type=float, default=-95.0)
     ap.add_argument("--look-up-elbow-abs", type=float, default=95.0)
