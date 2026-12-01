@@ -31,7 +31,8 @@ from pathlib import Path
 # ─────────────────────────────────────────────────────────────
 
 SPLUNK_HEC_URL    = "http://192.168.128.224:8088/services/collector/event"
-SPLUNK_HEC_TOKEN  = "<YOUR_HEC_TOKEN>"
+# HEC token comes ONLY from the environment — never hardcode it (git history).
+SPLUNK_HEC_TOKEN  = os.environ.get("SPLUNK_HEC_TOKEN", "")
 SPLUNK_INDEX      = "lerobot_telemetry"
 SPLUNK_SOURCE     = "lerobot:jetson"
 SPLUNK_SOURCETYPE = "lerobot:telemetry"
@@ -491,8 +492,12 @@ class JetsonStatsCollector:
 
 class SplunkHECSender:
     def __init__(self):
-        # Token precedence: SPLUNK_HEC_TOKEN env var > module constant (placeholder)
-        hec_token = os.environ.get("SPLUNK_HEC_TOKEN", SPLUNK_HEC_TOKEN)
+        hec_token = SPLUNK_HEC_TOKEN  # env-backed at import (see module config)
+        if not hec_token:
+            raise RuntimeError(
+                "SPLUNK_HEC_TOKEN env var is not set — telemetry cannot "
+                "authenticate. Export it before running; the token lives in "
+                "Splunk (Settings -> Tokens), never in source.")
         self._session = requests.Session()
         self._session.headers.update({
             "Authorization": f"Splunk {hec_token}",
