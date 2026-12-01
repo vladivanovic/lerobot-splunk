@@ -109,10 +109,11 @@ def _assert_not_black(cap, dev, logger=print):
     if len(means) >= 5 and sum(means) / len(means) < 1.0:
         cap.release()
         raise RuntimeError(
-            f"camera {dev} delivers black frames (mean brightness "
-            f"{sum(means) / len(means):.2f} over {len(means)} frames). Check "
-            "the physical camera: lens cover, USB cable/port reseat, or "
-            "sensor failure — software-side controls were clean.")
+            f"camera {dev} delivers near-black frames (mean brightness "
+            f"{sum(means) / len(means):.2f} over {len(means)} frames). Most "
+            "likely an unlit scene or lens cover — shine a light at the "
+            "lens and retry. If still black in a lit room: USB reseat, or "
+            "sensor failure.")
 
 
 def crop_frame(frame, crop):

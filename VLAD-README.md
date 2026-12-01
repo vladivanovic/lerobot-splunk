@@ -162,8 +162,9 @@ env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
 
 # Smoke test 2 — policy load + one inference chunk, still no arm movement
 # (dry-run). Cameras DO open, by-id roles from camera_map.json; a camera
-# delivering black frames FAILS LOUDLY at open (open_camera guard — the
-# BRIO color sensor failure mode).
+# delivering near-pure-black frames FAILS LOUDLY at open (open_camera
+# guard — catches dead sensors AND accidentally-covered lenses; a merely
+# dark scene usually stays above the ~1/255 threshold).
 # Expect: [cosmos] camera OK lines, no ValueError, and a policy_step event
 # in Splunk with backend=cosmos3_edge and a real inference latency.
 env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
