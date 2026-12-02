@@ -132,6 +132,23 @@ lerobot-record \
 python3 LeRobot-to-Splunk.py
 
 
+# ═══════════════════════════════════════════════════════════════════
+# WHICH SCRIPT DO I RUN? (trained activities pick the runtime by policy)
+# ═══════════════════════════════════════════════════════════════════
+# Cosmos3-Edge checkpoint (trained activities, wave, teleop) — lerobot07 env:
+#   env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
+#     /home/vlad/venvs/lerobot07/bin/python agent_runtime_cosmos.py \
+#     --policy-path <cosmos3_edge ckpt> [--warmup] \
+#     [--enable-chunk-exec --exec-chunks N]   # flags: see Cosmos section below
+# GR00T N1.7 checkpoint (trained activities) — OLD conda env (0.6.1):
+#   env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
+#     /home/vlad/miniconda3/envs/lerobot/bin/python agent_runtime.py \
+#     --policy-path <gr00t ckpt>
+#   agent_runtime.py is the frozen GR00T sibling: no chunk execution, no
+#   teleop; zero-shot GR00T cannot drive the arm (needs a fine-tune first).
+# No policy at all (scripted wave + hand teleop only): agent_runtime_cosmos.py
+# with NO --policy-path, in the lerobot07 env.
+
 # ── Cosmos3-Edge runtime (agent_runtime_cosmos.py) — once the downloads land ──
 # Sibling of agent_runtime.py (GR00T): same audio -> router -> arm + Splunk
 # telemetry, with a Cosmos3-Edge policy backend instead. Routing + checkpoint
@@ -218,6 +235,49 @@ env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
 #                         (open-loop) and reports per-joint action RMSE.
 #                         Compare checkpoints on the same episodes; the
 #                         untrained base is the baseline.
+
+# ── HAND TELEOP (hand_source.py + teleop_mode.py + hand_tracker.py) ──
+# Voice keyword "follow my hand" (also: follow me / teleop / hand control /
+# mirror my hand / track my hand) switches the COSMOS runtime into
+# hand-following mode. Design after Jordaine777/so101-leap-teleop:
+# relative "clutch" control — the wrist copies hand MOVEMENT from an
+# anchor (never jumps to the hand); 3-joint IK places the wrist, hand
+# pitch/roll drive wrist_flex/wrist_roll, pinch drives the gripper.
+#   fist            toggles pause (arm freezes; gripper keeps its last
+#                   command — it never drops a held object on pause,
+#                   hand-loss, or mode exit)
+#   hand lost       arm freezes until the hand reappears (re-anchors)
+#   stop / sleep    ends the mode -> rest pose, gripper position preserved
+# Entry sequence: look-up pose, then a best-effort YuNet face-find on the
+# top camera (wave_demo's sweep; skipped if the model file is missing or
+# the Cosmos backend owns the cameras). Telemetry: policy_step events
+# with backend=hand_teleop. NOTE (decided 2026-12-02): teleop is an
+# application feature only — it is NOT used to record training datasets.
+#
+# The hand is tracked WHERE THE CAMERA/MODELS LIVE — the AGX Orin —
+# and streamed to the Nano as HandState JSON over UDP (port 8791):
+#   # on the AGX (MediaPipe landmarks; camera 0):
+#   python3 hand_tracker.py --camera 0 --send-to <nano-ip>
+#   # on the AGX, no camera/models — stream the scripted hand instead:
+#   python3 hand_tracker.py --simulate --send-to <nano-ip>
+#   # on the Nano: just run the runtime (default --hand-source udp):
+#   /home/vlad/venvs/lerobot07/bin/python agent_runtime_cosmos.py
+#   # full no-hardware rehearsal on the Nano alone:
+#   /home/vlad/venvs/lerobot07/bin/python agent_runtime_cosmos.py \
+#     --hand-source sim --dry-run --test-instruction "follow my hand"
+# Runtime flags: --hand-source udp|sim, --hand-udp-port 8791,
+# --teleop-rate-hz 30, --teleop-scale 0.5.
+# First live runs: --hand-source sim WITHOUT --dry-run (scripted hand,
+# real arm, gentle motion), gripper empty, hand near the power.
+#
+# ON-RIG CALIBRATION (teleop_mode.py header — tune once, on hardware,
+# same ritual as a SIGN/OFFSET table): POS_PER_RAD (.pos per radian;
+# default 100/pi), JOINT_SIGNS (URDF vs LeRobot direction), AXIS_MAP
+# (hand axis -> robot axis; flip an entry if a direction feels
+# mirrored). FK/IK geometry is the official so101_new_calib.urdf chain;
+# FK assumes .pos 0 == URDF zero (the new-calib design intent) — verify
+# against a known pose. Off-rig logic tests: tests/test_teleop_mode.py
+# (17 tests: landmark geometry, FK/IK round-trips, clutch/pause/lock).
 
 # ═══════════════════════════════════════════════════════════════════
 # SERVICES (systemd --user; units in deploy/, installed via systemctl link)

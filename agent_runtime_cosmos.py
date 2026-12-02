@@ -31,10 +31,15 @@ Usage:
         # chunk-exec guard: --max-step-delta 25 (default) halts a step whose
         # commanded pose jumps any joint further than that from its state
   ... --events-endpoint http://127.0.0.1:8765/event   # mirror events to the page
+  ... # then say "follow my hand"   # hand teleop: hand_tracker.py runs on the
+        # tracking machine (AGX Orin) and streams HandState over UDP;
+        # --hand-source sim --dry-run exercises the mode with no tracker
 
 Control words (before any backend): 'stop'/'freeze'/'halt' cancels in-flight
-policy execution; 'home'/'rest' also returns the arm to its rest pose. They
-work mid-execution too (polled from the audio thread).
+policy execution; 'home'/'rest'/'sleep' also returns the arm to its rest pose.
+They work mid-execution too (polled from the audio thread). 'follow my hand'
+(and friends) enters hand-following teleop mode; a stop/sleep word ends it
+and the arm goes back to sleep (rest pose, gripper position preserved).
 
 SAFETY: an untrained checkpoint produces garbage motion — keep --exec-chunks
 small on first live runs. The robot config's max_relative_target=10 limits
@@ -86,6 +91,8 @@ from lerobot_splunk import (  # noqa: E402
     PolicyStepStats,
 )
 from camera_utils import resolve_camera, open_camera, crop_frame  # noqa: E402
+from hand_source import SimHandSource, UdpHandSource  # noqa: E402
+from teleop_mode import HandTeleopController, TeleopConfig  # noqa: E402
 
 MOTOR_NAMES = [
     "shoulder_pan", "shoulder_lift", "elbow_flex",
@@ -132,7 +139,14 @@ def step_violations(commanded: dict, current: dict, max_delta: float) -> dict:
 
 # Mid-execution control words (exact match on the lowercased instruction).
 STOP_WORDS = {"stop", "freeze", "halt", "stop moving"}
-HOME_WORDS = {"home", "rest", "go home"}
+HOME_WORDS = {"home", "rest", "go home", "sleep", "go to sleep"}
+
+# Enter hand-following teleop mode (hand_source.py + teleop_mode.py).
+# The hand itself is tracked wherever the camera/models live (e.g. the
+# AGX Orin running hand_tracker.py) and streamed in as HandState UDP;
+# --hand-source sim exercises the whole mode with a scripted hand.
+TELEOP_WORDS = {"follow my hand", "follow me", "teleop", "hand control",
+                "mirror my hand", "track my hand"}
 
 
 def _post_event(url: str, payload: dict):
@@ -739,6 +753,16 @@ class AgentRuntime:
             self.trigger_id = None
             return
 
+        if lowered in TELEOP_WORDS:
+            self.trigger_id = self.trigger_id or str(uuid.uuid4())
+            self._emit("instruction", audio=audio_event,
+                       raw_message=f"instruction='{instruction}' "
+                                   f"backend=hand_teleop")
+            print(f"[router] '{instruction}' -> hand_teleop")
+            self._run_teleop(instruction, audio=audio)
+            self.trigger_id = None  # chain complete
+            return
+
         chosen = None
         for backend in reversed(self.backends):  # Cosmos (if enabled) wins, except scripted keywords
             if backend.handles(instruction):
@@ -906,6 +930,142 @@ class AgentRuntime:
         backend.reset_queue()  # never leave a partial queue for the next instruction
         print(f"[exec] done: {executed} step(s) in {time.time() - t_start:.1f}s")
 
+    # -- hand teleop ---------------------------------------------------------
+    def _face_find(self):
+        """Best-effort face-find before teleop (wave_demo's YuNet sweep):
+        centre the top camera on a face so the arm is looking at Vlad
+        when hand-following starts. Skips — with a printed reason — in
+        dry-run, when the YuNet model is absent, or when the Cosmos
+        backend already owns the cameras."""
+        if self.arm is None or self.args.dry_run:
+            return
+        if self.cosmos is not None and self.cosmos.policy is not None:
+            print("[teleop] face-find skipped — Cosmos backend owns the cameras")
+            return
+        model = _SCRIPT_DIR / "models" / "face_detection_yunet_2023mar.onnx"
+        if not model.exists():
+            print(f"[teleop] face-find skipped — YuNet model not at {model}")
+            return
+        cap = None
+        try:
+            from wave_demo import FaceFinder
+            cap, crop = open_camera(self.args.camera_top, (640, 360),
+                                    logger=lambda m: print(f"[teleop] {m}"))
+
+            class _Cam:
+                def read(self):
+                    ok, frame = cap.read()
+                    if not ok or frame is None:
+                        return None
+                    return crop_frame(frame, crop)
+
+            found = FaceFinder(str(model)).aim(self.arm, self.arm.read(),
+                                               _Cam())
+            print(f"[teleop] face-find: "
+                  f"{'face centred' if found else 'no face — continuing anyway'}")
+        except Exception as e:
+            print(f"[teleop] face-find unavailable: {e}")
+        finally:
+            if cap is not None:
+                cap.release()
+
+    def _run_teleop(self, instruction: str, audio=None):
+        """Hand-following teleop mode. Entry: look-up pose, face-find,
+        then the HandTeleopController drives the arm from the hand-state
+        stream at --teleop-rate-hz. A stop/home/sleep word from the
+        audio thread (polled like chunk execution) ends the mode; on
+        exit the arm returns to its rest pose — preserving the current
+        gripper position, so going to sleep never drops a held object.
+        With --dry-run the same loop runs and poses are printed."""
+        args = self.args
+        if args.hand_source == "sim":
+            source = SimHandSource()
+            closer = None
+        else:
+            source = UdpHandSource(port=args.hand_udp_port)
+            closer = source.close
+        try:
+            if self.arm is not None and not args.dry_run:
+                self.arm.move_to(self.look_up_pose, duration_s=1.5)
+            self._face_find()
+
+            controller = HandTeleopController(
+                TeleopConfig(scale=args.teleop_scale))
+            rate = max(1.0, float(args.teleop_rate_hz))
+            print(f"[teleop] hand-following active (source="
+                  f"{args.hand_source}, scale={args.teleop_scale}) — "
+                  f"fist pauses, 'stop'/'sleep' ends the mode")
+            t_start = time.time()
+            step = 0
+            exit_word = None
+            while self.running:
+                if audio is not None and audio.speech.is_set():
+                    audio.speech.clear()
+                    text = (audio.instruction or "").strip().lower()
+                    self.trigger_id = audio.trigger_id or self.trigger_id
+                    if text in STOP_WORDS or text in HOME_WORDS:
+                        exit_word = text
+                        self._emit("instruction", audio=AudioEvent(
+                            stage="teleop_exit_keyword", transcript=text,
+                            matched_phrase=args.wake_word, rms=audio.rms,
+                            threshold=audio.threshold,
+                            device=args.mic_device),
+                            raw_message=f"'{text}' during teleop — "
+                                        f"ending mode, back to sleep")
+                        print(f"[teleop] '{text}' — ending mode")
+                        break
+                    print(f"[teleop] ignoring mid-teleop instruction: '{text}'")
+                hand = source.get()
+                current = self.arm.read() if self.arm else \
+                    {m: 0.0 for m in MOTOR_NAMES}
+                t0 = time.time()
+                pose = controller.update(hand, current)
+                latency_ms = round((time.time() - t0) * 1000.0, 2)
+                if pose is not None:
+                    if self.arm is not None and not args.dry_run:
+                        self.arm.send(pose)  # clamp_pose inside send()
+                    elif step % 15 == 0:
+                        print(f"[teleop][dry] step {step}: "
+                              + ", ".join(f"{m}={pose[m]:.1f}"
+                                          for m in MOTOR_NAMES))
+                    joints = self.arm.read() if self.arm else pose
+                    vector = [round(float(pose.get(m, 0.0)), 3)
+                              for m in MOTOR_NAMES]
+                    self._emit("policy_step",
+                               policy=PolicyStepStats(
+                                   policy_backend="hand_teleop",
+                                   checkpoint=f"hand_source:{hand.source}",
+                                   embodiment_tag="so101",
+                                   task_instruction=instruction,
+                                   chunk_index=0, chunk_step=step,
+                                   raw_action=vector,
+                                   commanded_action=vector),
+                               robot=RobotObservation(
+                                   episode=0, step=step,
+                                   joint_positions={
+                                       m: round(joints.get(m, 0.0), 4)
+                                       for m in MOTOR_NAMES if m in joints},
+                                   gripper_position=joints.get("gripper"),
+                                   action_vector=vector,
+                                   inference_latency_ms=latency_ms,
+                                   joint_violations={}))
+                step += 1
+                time.sleep(1.0 / rate)
+            print(f"[teleop] done: {step} tick(s) in "
+                  f"{time.time() - t_start:.1f}s"
+                  + (f" (exit word: '{exit_word}')" if exit_word else ""))
+        finally:
+            if closer is not None:
+                closer()
+        # Back to sleep: rest pose, but keep the gripper as it is.
+        if self.arm is not None and self.rest_pose and not args.dry_run:
+            current = self.arm.read()
+            rest = {**self.rest_pose,
+                    "gripper": current.get("gripper",
+                                           self.rest_pose.get("gripper", 0.0))}
+            self.arm.move_to(rest, duration_s=2.0)
+            print("[teleop] arm at rest pose — asleep")
+
     # -- main loop ------------------------------------------------------------
     def run(self):
         args = self.args
@@ -1008,6 +1168,18 @@ def parse_args():
                          "any joint's commanded value differs from its "
                          "current state by more than this in one step "
                          "(.pos units)")
+    ap.add_argument("--hand-source", choices=["udp", "sim"], default="udp",
+                    help="hand-state source for teleop mode: 'udp' = "
+                         "hand_tracker.py streaming from the tracking "
+                         "machine (e.g. the AGX Orin); 'sim' = scripted "
+                         "hand, no hardware (default udp)")
+    ap.add_argument("--hand-udp-port", type=int, default=8791,
+                    help="UDP port for hand-state datagrams (default 8791)")
+    ap.add_argument("--teleop-rate-hz", type=float, default=30.0,
+                    help="teleop control loop rate (default 30)")
+    ap.add_argument("--teleop-scale", type=float, default=0.5,
+                    help="hand motion -> wrist motion scale in teleop "
+                         "mode (default 0.5)")
     ap.add_argument("--events-endpoint", default=None,
                     help="POST a mirror of every telemetry event to this URL, "
                          "e.g. http://127.0.0.1:8765/event (camera page)")
