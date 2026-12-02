@@ -258,10 +258,16 @@ env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
 # The tracker is a separate process — so the landmark engine can be
 # swapped (MediaPipe now, TensorRT later) without touching the
 # runtime — streaming HandState JSON over UDP (port 8791, loopback):
-#   # terminal 1 (MediaPipe landmarks; camera 0):
-#   python3 hand_tracker.py --camera 0 --send-to 127.0.0.1
+#   # MediaPipe lives in its OWN venv (~/venvs/handtrack) — latest mediapipe
+#   # (1.x) dropped the mp.solutions API hand_tracker uses; pin 0.10.18
+#   # (newest with it for cp312 aarch64). NEVER install into lerobot07:
+#   # mediapipe forces numpy<2 and would break that env.
+#   #   /home/vlad/venvs/lerobot07/bin/python -m venv ~/venvs/handtrack
+#   #   ~/venvs/handtrack/bin/pip install "mediapipe==0.10.18"
+#   # terminal 1 (MediaPipe landmarks; camera 0 = BRIO top):
+#   ~/venvs/handtrack/bin/python hand_tracker.py --camera 0 --send-to 127.0.0.1
 #   # ...or no camera/models — stream the scripted hand instead:
-#   python3 hand_tracker.py --simulate --send-to 127.0.0.1
+#   ~/venvs/handtrack/bin/python hand_tracker.py --simulate --send-to 127.0.0.1
 #   # terminal 2: just run the runtime (default --hand-source udp):
 #   /home/vlad/venvs/lerobot07/bin/python agent_runtime_cosmos.py
 #   # full no-hardware rehearsal (one process, scripted hand):
