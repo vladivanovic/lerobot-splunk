@@ -2,13 +2,14 @@
 """
 Hand tracker process: camera -> hand landmarks -> HandState -> UDP.
 
-Run this WHERE THE CAMERA AND MODELS LIVE (e.g. the AGX Orin, or a
-desk Mac for a first prototype). The arm's machine runs the runtime
-with --hand-source udp and consumes the stream; the two sides only
-share the HandState JSON shape from hand_source.py.
+Run this where the tracking camera and models live — normally the
+same AGX Orin as the runtime (loopback UDP), though a separate box
+(e.g. a desk Mac for a first prototype) works too: the runtime runs
+with --hand-source udp and consumes the stream, and the two sides
+only share the HandState JSON shape from hand_source.py.
 
-    # on the AGX (camera index 0), streaming to the Nano:
-    python hand_tracker.py --camera 0 --send-to 192.168.128.241
+    # camera index 0, streaming to the runtime on the same AGX:
+    python hand_tracker.py --camera 0 --send-to 127.0.0.1
 
     # no camera / no models — stream the scripted hand instead, to
     # exercise the whole chain end to end:

@@ -155,7 +155,7 @@ python3 LeRobot-to-Splunk.py
 # load fixes are in (commit b230b980).
 
 # Prereqs:
-# 1. A LeRobot-format checkpoint of type cosmos3_edge ON the Nano.
+# 1. A LeRobot-format checkpoint of type cosmos3_edge ON the AGX Orin.
 #    The official lerobot/Cosmos3-Edge base is the one the script loads —
 #    PROVEN on the Orin 2026-12-01 (1188/1188 tensors, action head included,
 #    valid 6-dim actions). Its actions are UNTRAINED for SO-101 until
@@ -254,15 +254,17 @@ env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
 # with backend=hand_teleop. NOTE (decided 2026-12-02): teleop is an
 # application feature only — it is NOT used to record training datasets.
 #
-# The hand is tracked WHERE THE CAMERA/MODELS LIVE — the AGX Orin —
-# and streamed to the Nano as HandState JSON over UDP (port 8791):
-#   # on the AGX (MediaPipe landmarks; camera 0):
-#   python3 hand_tracker.py --camera 0 --send-to <nano-ip>
-#   # on the AGX, no camera/models — stream the scripted hand instead:
-#   python3 hand_tracker.py --simulate --send-to <nano-ip>
-#   # on the Nano: just run the runtime (default --hand-source udp):
+# Everything runs on the AGX Orin (arm, cameras, runtime, tracker).
+# The tracker is a separate process — so the landmark engine can be
+# swapped (MediaPipe now, TensorRT later) without touching the
+# runtime — streaming HandState JSON over UDP (port 8791, loopback):
+#   # terminal 1 (MediaPipe landmarks; camera 0):
+#   python3 hand_tracker.py --camera 0 --send-to 127.0.0.1
+#   # ...or no camera/models — stream the scripted hand instead:
+#   python3 hand_tracker.py --simulate --send-to 127.0.0.1
+#   # terminal 2: just run the runtime (default --hand-source udp):
 #   /home/vlad/venvs/lerobot07/bin/python agent_runtime_cosmos.py
-#   # full no-hardware rehearsal on the Nano alone:
+#   # full no-hardware rehearsal (one process, scripted hand):
 #   /home/vlad/venvs/lerobot07/bin/python agent_runtime_cosmos.py \
 #     --hand-source sim --dry-run --test-instruction "follow my hand"
 # Runtime flags: --hand-source udp|sim, --hand-udp-port 8791,
