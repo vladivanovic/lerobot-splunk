@@ -15,11 +15,20 @@ only share the HandState JSON shape from hand_source.py.
     # exercise the whole chain end to end:
     python hand_tracker.py --simulate --send-to 127.0.0.1
 
-Landmarks come from MediaPipe Hands (pip install mediapipe). On Jetson
-the stock install may run CPU-only and slow; the models are tiny and
-the TensorRT route is the known faster path — but the HandState stream
-does not care which backend produced the landmarks, so swapping the
-landmark engine later touches only this file.
+Landmarks come from the MediaPipe Tasks HandLandmarker (current
+mediapipe, 1.x — the legacy mp.solutions API was removed, so this file
+uses mediapipe.tasks.python.vision.HandLandmarker in VIDEO mode). The
+Tasks API needs the model bundle as a separate file:
+
+    mkdir -p models
+    curl -L -o models/hand_landmarker.task \
+      https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
+
+(or pass --download-model once and the tracker fetches it). On Jetson
+the stock install may run CPU-only; the model is tiny and the legacy
+build measured ~15 Hz on the AGX — re-measure after the switch. The
+HandState stream does not care which backend produced the landmarks,
+so swapping the landmark engine touches only this file.
 
 Depth anchoring: monocular depth comes from apparent hand size. The
 first tracked hand sets depth_ref_scale (its wrist->knuckle distance);
@@ -42,23 +51,58 @@ if str(_SCRIPT_DIR) not in sys.path:
 from hand_source import HandState, SimHandSource, landmarks_to_hand_state
 
 
-class MediaPipeTracker:
-    """MediaPipe Hands -> HandState via hand_source geometry."""
+MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/"
+             "hand_landmarker/hand_landmarker/float16/1/"
+             "hand_landmarker.task")
+DEFAULT_MODEL = _SCRIPT_DIR / "models" / "hand_landmarker.task"
 
-    def __init__(self, camera, width: int = 640, height: int = 360):
+
+def ensure_model(model_path: Path, download: bool) -> Path:
+    if model_path.is_file():
+        return model_path
+    if not download:
+        raise RuntimeError(
+            f"hand landmarker model not found at {model_path} — fetch it:\n"
+            f"  mkdir -p {model_path.parent}\n"
+            f"  curl -L -o {model_path} {MODEL_URL}\n"
+            f"or re-run with --download-model")
+    import urllib.request
+    model_path.parent.mkdir(parents=True, exist_ok=True)
+    print(f"[tracker] downloading hand landmarker model -> {model_path}")
+    urllib.request.urlretrieve(MODEL_URL, model_path)
+    return model_path
+
+
+class MediaPipeTracker:
+    """MediaPipe Tasks HandLandmarker -> HandState via hand_source geometry."""
+
+    def __init__(self, camera, width: int = 640, height: int = 360,
+                 model_path: Path = DEFAULT_MODEL, download_model=False):
         import cv2
         import mediapipe as mp
+        from mediapipe.tasks import python as mp_python
+        from mediapipe.tasks.python import vision
 
         self.cv2 = cv2
+        self.mp = mp
         self.cap = cv2.VideoCapture(camera)
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
         if not self.cap.isOpened():
             raise RuntimeError(f"camera {camera!r} did not open")
         self.width, self.height = width, height
-        self.hands = mp.solutions.hands.Hands(
-            static_image_mode=False, max_num_hands=1,
-            min_detection_confidence=0.5, min_tracking_confidence=0.5)
+        options = vision.HandLandmarkerOptions(
+            base_options=mp_python.BaseOptions(
+                model_asset_path=str(ensure_model(model_path,
+                                                  download_model))),
+            running_mode=vision.RunningMode.VIDEO,
+            num_hands=1,
+            min_hand_detection_confidence=0.5,
+            min_hand_presence_confidence=0.5,
+            min_tracking_confidence=0.5)
+        self.landmarker = vision.HandLandmarker.create_from_options(options)
+        self._t0 = time.monotonic()
+        self._last_ts_ms = -1
         self.depth_ref_scale: float | None = None
 
     def get(self) -> HandState:
@@ -66,11 +110,17 @@ class MediaPipeTracker:
         if not ok or frame is None:
             return HandState(present=False, source="mediapipe")
         rgb = self.cv2.cvtColor(frame, self.cv2.COLOR_BGR2RGB)
-        result = self.hands.process(rgb)
-        if not result.multi_hand_landmarks:
+        # VIDEO mode requires strictly increasing timestamps (ms).
+        ts_ms = int((time.monotonic() - self._t0) * 1000)
+        ts_ms = max(ts_ms, self._last_ts_ms + 1)
+        self._last_ts_ms = ts_ms
+        mp_image = self.mp.Image(image_format=self.mp.ImageFormat.SRGB,
+                                 data=np.ascontiguousarray(rgb))
+        result = self.landmarker.detect_for_video(mp_image, ts_ms)
+        if not result.hand_landmarks:
             return HandState(present=False, source="mediapipe")
-        hand = result.multi_hand_landmarks[0]
-        lm = np.array([[p.x, p.y, p.z] for p in hand.landmark], dtype=float)
+        hand = result.hand_landmarks[0]
+        lm = np.array([[p.x, p.y, p.z] for p in hand], dtype=float)
         if self.depth_ref_scale is None:
             w, h = self.width, self.height
             scale = float(np.linalg.norm(
@@ -84,6 +134,7 @@ class MediaPipeTracker:
             depth_ref_scale=self.depth_ref_scale, source="mediapipe")
 
     def close(self):
+        self.landmarker.close()
         self.cap.release()
 
 
@@ -97,6 +148,11 @@ def main():
     ap.add_argument("--rate", type=float, default=30.0)
     ap.add_argument("--simulate", action="store_true",
                     help="stream the scripted hand (no camera/models)")
+    ap.add_argument("--model", default=str(DEFAULT_MODEL),
+                    help="hand_landmarker.task path "
+                         f"(default {DEFAULT_MODEL})")
+    ap.add_argument("--download-model", action="store_true",
+                    help="download the model bundle if it is missing")
     args = ap.parse_args()
 
     if args.simulate:
@@ -107,7 +163,9 @@ def main():
         try:
             camera = int(args.camera) if str(args.camera).isdigit() \
                 else args.camera
-            tracker = MediaPipeTracker(camera)
+            tracker = MediaPipeTracker(
+                camera, model_path=Path(args.model),
+                download_model=args.download_model)
             closer = tracker.close
         except ImportError:
             print("[tracker] mediapipe is not installed in this env — "

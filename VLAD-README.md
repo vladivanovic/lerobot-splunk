@@ -258,12 +258,17 @@ env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
 # The tracker is a separate process — so the landmark engine can be
 # swapped (MediaPipe now, TensorRT later) without touching the
 # runtime — streaming HandState JSON over UDP (port 8791, loopback):
-#   # MediaPipe lives in its OWN venv (~/venvs/handtrack) — latest mediapipe
-#   # (1.x) dropped the mp.solutions API hand_tracker uses; pin 0.10.18
-#   # (newest with it for cp312 aarch64). NEVER install into lerobot07:
-#   # mediapipe forces numpy<2 and would break that env.
+#   # MediaPipe: hand_tracker.py uses the current Tasks API
+#   # (HandLandmarker, VIDEO mode) — no more 0.10.18 legacy pin.
+#   # It needs the model bundle once:
+#   #   ~/venvs/handtrack/bin/python hand_tracker.py --download-model \
+#   #     --camera 0 --send-to 127.0.0.1   # fetches models/hand_landmarker.task
+#   # Keep it in its OWN venv (~/venvs/handtrack) for now: whether
+#   # current mediapipe still forces numpy<2 (which would break
+#   # lerobot07) is unverified on the rig — check with a dry-run pip
+#   # install before ever merging the envs.
 #   #   /home/vlad/venvs/lerobot07/bin/python -m venv ~/venvs/handtrack
-#   #   ~/venvs/handtrack/bin/pip install "mediapipe==0.10.18"
+#   #   ~/venvs/handtrack/bin/pip install mediapipe opencv-python-headless
 #   # terminal 1 (MediaPipe landmarks; camera 0 = BRIO top):
 #   ~/venvs/handtrack/bin/python hand_tracker.py --camera 0 --send-to 127.0.0.1
 #   # ...or no camera/models — stream the scripted hand instead:
@@ -286,6 +291,38 @@ env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
 # FK assumes .pos 0 == URDF zero (the new-calib design intent) — verify
 # against a known pose. Off-rig logic tests: tests/test_teleop_mode.py
 # (17 tests: landmark geometry, FK/IK round-trips, clutch/pause/lock).
+
+# ═══════════════════════════════════════════════════════════════════
+# REBUILD RECIPE (pinned, proven on the AGX — checked 2026-12-21)
+# ═══════════════════════════════════════════════════════════════════
+# Base: JetPack 7.2.2 / L4T R39.2.2, system torch 2.14.1+cu132.
+# NEVER pip-install torch into a venv; always --system-site-packages.
+# Do NOT rebuild from this repo's pyproject.toml — it is the fork base
+# (0.6.2-era pins); the working env is PyPI lerobot in a venv.
+#
+# 1) Runtime env (lerobot07) — proven set:
+#   python3 -m venv --system-site-packages ~/venvs/lerobot07
+#   ~/venvs/lerobot07/bin/pip install "lerobot[feetech]==0.7.0" \
+#       "transformers==5.22.2" "datasets==5.2.0" "pandas==3.1.2" \
+#       "av==15.1.0" "numpy==2.2.6"
+#   (numpy pin is load-bearing. lerobot 0.7.1 is out — Trackio logging
+#   ON by default, Reachy2 dropped; if you take it, disable Trackio
+#   and re-run rig_check + the sim dry-run before trusting it.)
+#
+# 2) Hand tracker env (handtrack) — current mediapipe, Tasks API:
+#   /home/vlad/venvs/lerobot07/bin/python -m venv ~/venvs/handtrack
+#   ~/venvs/handtrack/bin/pip install mediapipe opencv-python-headless
+#   ~/venvs/handtrack/bin/python hand_tracker.py --download-model \
+#       --camera 0 --send-to 127.0.0.1
+#
+# 3) Verify before moving the arm:
+#   ~/venvs/lerobot07/bin/python rig_check.py --with-cameras
+#   ~/venvs/lerobot07/bin/python agent_runtime_cosmos.py \
+#       --hand-source sim --dry-run --test-instruction "follow my hand"
+#   python3 tests/test_teleop_mode.py
+#
+# No vLLM anywhere in this stack (old venv torched; Cosmos and Molmo
+# both run plain transformers). GR00T stays in the old conda env.
 
 # ═══════════════════════════════════════════════════════════════════
 # SERVICES (systemd --user; units in deploy/, installed via systemctl link)
