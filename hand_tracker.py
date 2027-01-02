@@ -140,8 +140,9 @@ class MediaPipeTracker:
 
 def main():
     ap = argparse.ArgumentParser(description="Hand tracker -> UDP HandState stream")
-    ap.add_argument("--camera", default="0",
-                    help="camera index or /dev path (default 0)")
+    ap.add_argument("--camera", default="wrist",
+                    help="camera role from camera_map.json (wrist/top), "
+                         "index, or /dev path (default wrist)")
     ap.add_argument("--send-to", default="127.0.0.1",
                     help="host running the arm runtime (default localhost)")
     ap.add_argument("--port", type=int, default=8791)
@@ -161,8 +162,17 @@ def main():
         print("[tracker] SIMULATED hand source")
     else:
         try:
-            camera = int(args.camera) if str(args.camera).isdigit() \
-                else args.camera
+            camera = args.camera
+            if str(camera).isdigit():
+                camera = int(camera)
+            elif not str(camera).startswith("/"):
+                # Role name -> by-id path from camera_map.json, so nobody
+                # types usb-Arducam_Technology_Co... by hand.
+                import json
+                roles = json.loads(
+                    (Path(__file__).parent / "camera_map.json").read_text())
+                camera = roles[camera]
+            print(f"[tracker] camera: {camera}")
             tracker = MediaPipeTracker(
                 camera, model_path=Path(args.model),
                 download_model=args.download_model)
