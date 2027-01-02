@@ -478,7 +478,9 @@ class WakeWordAudio:
     sound-level trigger if vosk/model unavailable."""
 
     def __init__(self, device: str, wake_word: str, model_dir: str | None,
-                 emit, logger=print, refractory_s: float = 6.0):
+                 emit, logger=print, refractory_s: float = 6.0,
+                 debug: bool = False):
+        self.debug = debug
         self.device = device
         self.wake_word = wake_word.lower().strip()
         self.keyword = self.wake_word.split()[-1]
@@ -519,9 +521,16 @@ class WakeWordAudio:
         model = Model(self.model_dir)
         rec = KaldiRecognizer(model, self.rate)
         last_hit = 0.0
+        last_debug = 0.0
+        last_text = ""
         while self._running:
             data = self._proc.stdout.read(self.chunk_bytes)
             if not data or len(data) < self.chunk_bytes:
+                if self.debug and self._proc.poll() is not None:
+                    self.logger("[audio-debug] arecord exited "
+                                f"rc={self._proc.returncode} — mic device "
+                                f"{self.device!r} not delivering audio")
+                    time.sleep(2.0)
                 time.sleep(0.01)
                 continue
             samples = np.frombuffer(data, dtype=np.int16).astype(np.float32) \
@@ -531,6 +540,13 @@ class WakeWordAudio:
                 text = json.loads(rec.Result()).get("text", "")
             else:
                 text = json.loads(rec.PartialResult()).get("partial", "")
+            if self.debug:
+                now_dbg = time.monotonic()
+                if (text and text != last_text) or now_dbg - last_debug > 2.0:
+                    last_debug = now_dbg
+                    last_text = text
+                    self.logger(f"[audio-debug] rms={self.rms:.0f} "
+                                f"text={text!r}")
             if not text:
                 continue
             now = time.monotonic()
@@ -1079,7 +1095,7 @@ class AgentRuntime:
                 emit=lambda etype, aevt, tid: (setattr(self, "trigger_id", tid),
                                                self._emit(etype, audio=aevt,
                                                           raw_message=aevt.stage)),
-                logger=print)
+                logger=print, debug=args.audio_debug)
             audio.start()
         self.audio = audio
 
@@ -1125,6 +1141,8 @@ def parse_args():
     ap.add_argument("--dry-run", action="store_true", help="no arm connection")
     ap.add_argument("--no-audio", action="store_true", help="disable mic listener")
     ap.add_argument("--no-vosk", action="store_true", help="force sound-level trigger")
+    ap.add_argument("--audio-debug", action="store_true",
+                    help="print mic RMS + Vosk transcripts (voice debugging)")
     ap.add_argument("--wake-word", default="hey max")
     ap.add_argument("--mic-device", default="hw:CARD=BRIO,DEV=0")
     ap.add_argument("--test-instruction", default=None,
