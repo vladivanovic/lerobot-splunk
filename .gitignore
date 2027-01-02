@@ -181,3 +181,6 @@ models/
 
 # sample-frame dumps from validate_dataset.py (run artifacts)
 dataset_samples/
+
+# Runtime pose memory (last face-centred pan)
+pose_memory.json

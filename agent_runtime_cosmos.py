@@ -548,7 +548,7 @@ class WakeWordAudio:
         while self._running:
             data = self._proc.stdout.read(self.chunk_bytes)
             if not data or len(data) < self.chunk_bytes:
-                if self.debug and self._proc.poll() is not None:
+                if self.debug and self._running and self._proc.poll() is not None:
                     self.logger("[audio-debug] arecord exited "
                                 f"rc={self._proc.returncode} — mic device "
                                 f"{self.device!r} not delivering audio")
@@ -657,6 +657,12 @@ class AgentRuntime:
         self.rest_pose = None
         self.look_up_pose = None
         self.awake = False
+        self.face_pan = None
+        try:
+            mem = json.loads((_SCRIPT_DIR / "pose_memory.json").read_text())
+            self.face_pan = float(mem["face_pan"])
+        except Exception:
+            pass
 
         self.backends = []
         self.cosmos = None
@@ -1004,6 +1010,8 @@ class AgentRuntime:
         on Vlad, then wait for the next command. No-op re-raise when
         already awake (still re-centres on the face)."""
         if self.arm is not None and not self.args.dry_run:
+            if self.face_pan is not None:
+                self.look_up_pose["shoulder_pan"] = self.face_pan
             cur = self.arm.read()
             print("[wake] current: " + ", ".join(
                 f"{m}={cur[m]:.1f}" for m in MOTOR_NAMES if m in cur))
@@ -1053,6 +1061,13 @@ class AgentRuntime:
                                                _Cam())
             print(f"[face-find]: "
                   f"{'face centred' if found else 'no face — continuing anyway'}")
+            if found:
+                self.face_pan = self.arm.read().get("shoulder_pan")
+                try:
+                    (_SCRIPT_DIR / "pose_memory.json").write_text(
+                        json.dumps({"face_pan": self.face_pan}))
+                except Exception:
+                    pass
         except Exception as e:
             print(f"[face-find] unavailable: {e}")
         finally:
