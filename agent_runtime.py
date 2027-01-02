@@ -346,7 +346,8 @@ class WakeWordAudio:
             samples = np.frombuffer(data, dtype=np.int16).astype(np.float32) \
                 .reshape(-1, 2).mean(axis=1)
             self.rms = float(np.sqrt((samples ** 2).mean()))
-            if rec.AcceptWaveform(samples.astype(np.int16).tobytes()):
+            is_final = rec.AcceptWaveform(samples.astype(np.int16).tobytes())
+            if is_final:
                 text = json.loads(rec.Result()).get("text", "")
             else:
                 text = json.loads(rec.PartialResult()).get("partial", "")
@@ -356,7 +357,9 @@ class WakeWordAudio:
             words = text.lower().split()
             hit = any(difflib.SequenceMatcher(None, w, self.keyword).ratio() >= 0.75
                       for w in words)
-            if hit and now - last_hit >= self.refractory_s:
+            # Final utterances only: firing on partials routes the
+            # instruction before it is spoken ('hey max' -> '').
+            if is_final and hit and now - last_hit >= self.refractory_s:
                 last_hit = now
                 # instruction = words after the wake keyword
                 kw_idx = max((i for i, w in enumerate(words)

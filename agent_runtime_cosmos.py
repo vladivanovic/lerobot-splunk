@@ -236,7 +236,9 @@ class ScriptedPolicy:
         self.chunk_index = 0
 
     def handles(self, instruction: str) -> bool:
-        return instruction.strip().lower() in ("wave", "wave back", "say hi", "hello")
+        words = instruction.strip().lower().split()
+        return ("wave" in words or "hello" in words
+                or instruction.strip().lower() in ("say hi", "hi"))
 
     def select_action(self, instruction: str) -> PolicyResult:
         """Executes the full scripted gesture, returns its final pose as the
@@ -478,7 +480,7 @@ class WakeWordAudio:
     sound-level trigger if vosk/model unavailable."""
 
     def __init__(self, device: str, wake_word: str, model_dir: str | None,
-                 emit, logger=print, refractory_s: float = 6.0,
+                 emit, logger=print, refractory_s: float = 2.0,
                  debug: bool = False):
         self.debug = debug
         self.device = device
@@ -536,7 +538,8 @@ class WakeWordAudio:
             samples = np.frombuffer(data, dtype=np.int16).astype(np.float32) \
                 .reshape(-1, 2).mean(axis=1)
             self.rms = float(np.sqrt((samples ** 2).mean()))
-            if rec.AcceptWaveform(samples.astype(np.int16).tobytes()):
+            is_final = rec.AcceptWaveform(samples.astype(np.int16).tobytes())
+            if is_final:
                 text = json.loads(rec.Result()).get("text", "")
             else:
                 text = json.loads(rec.PartialResult()).get("partial", "")
@@ -553,7 +556,9 @@ class WakeWordAudio:
             words = text.lower().split()
             hit = any(difflib.SequenceMatcher(None, w, self.keyword).ratio() >= 0.75
                       for w in words)
-            if hit and now - last_hit >= self.refractory_s:
+            # Final utterances only: firing on partials routes the
+            # instruction before it is spoken ('hey max' -> '').
+            if is_final and hit and now - last_hit >= self.refractory_s:
                 last_hit = now
                 # instruction = words after the wake keyword
                 kw_idx = max((i for i, w in enumerate(words)
@@ -751,7 +756,8 @@ class AgentRuntime:
         instruction = (instruction or "").strip()
         lowered = instruction.lower()
 
-        if lowered in STOP_WORDS:
+        first = lowered.split()[0] if lowered.split() else ""
+        if lowered in STOP_WORDS or first in ("stop", "freeze", "halt"):
             self._exec_cancel.set()
             print("[router] stop keyword — cancelling policy execution")
             self._emit("instruction", audio=audio_event,
@@ -759,7 +765,7 @@ class AgentRuntime:
             self.trigger_id = None
             return
 
-        if lowered in HOME_WORDS:
+        if lowered in HOME_WORDS or first in ("home", "rest", "sleep"):
             self._exec_cancel.set()
             print("[router] home keyword — returning to rest pose")
             if self.arm is not None and self.rest_pose:
@@ -769,7 +775,7 @@ class AgentRuntime:
             self.trigger_id = None
             return
 
-        if lowered in TELEOP_WORDS:
+        if lowered in TELEOP_WORDS or any(p in lowered for p in TELEOP_WORDS):
             self.trigger_id = self.trigger_id or str(uuid.uuid4())
             self._emit("instruction", audio=audio_event,
                        raw_message=f"instruction='{instruction}' "
@@ -868,7 +874,7 @@ class AgentRuntime:
                 audio.speech.clear()
                 text = (audio.instruction or "").strip().lower()
                 self.trigger_id = audio.trigger_id or self.trigger_id
-                if text in STOP_WORDS:
+                if text in STOP_WORDS or text.split()[:1] in (["stop"], ["freeze"], ["halt"]):
                     self._emit("instruction", audio=AudioEvent(
                         stage="stop_keyword", transcript=text,
                         matched_phrase=args.wake_word, rms=audio.rms,
@@ -876,7 +882,7 @@ class AgentRuntime:
                         raw_message="STOP keyword mid-execution — cancelled")
                     print("[exec] stop keyword — cancelling")
                     break
-                if text in HOME_WORDS:
+                if text in HOME_WORDS or text.split()[:1] in (["home"], ["rest"], ["sleep"]):
                     self._emit("instruction", audio=AudioEvent(
                         stage="home_keyword", transcript=text,
                         matched_phrase=args.wake_word, rms=audio.rms,
@@ -1019,7 +1025,9 @@ class AgentRuntime:
                     audio.speech.clear()
                     text = (audio.instruction or "").strip().lower()
                     self.trigger_id = audio.trigger_id or self.trigger_id
-                    if text in STOP_WORDS or text in HOME_WORDS:
+                    if (text in STOP_WORDS or text in HOME_WORDS
+                            or text.split()[:1] in (["stop"], ["freeze"], ["halt"],
+                                                    ["home"], ["rest"], ["sleep"])):
                         exit_word = text
                         self._emit("instruction", audio=AudioEvent(
                             stage="teleop_exit_keyword", transcript=text,
