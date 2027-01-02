@@ -523,6 +523,8 @@ class FaceFinder:
                             return True
                         step = max(-8.0, min(8.0, -offset / 40.0))
                         cur = arm.current.get("shoulder_pan", target_pan)
+                        print(f"[find] offset={offset:.0f}px pan={cur:.1f} "
+                              f"step={step:+.1f}")
                         arm.move_to({**base_pose, "shoulder_pan": cur + step},
                                     duration_s=0.25)
                     print(f"[find] face seen (score={score:.2f}) — tracking")

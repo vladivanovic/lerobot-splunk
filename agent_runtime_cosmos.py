@@ -1120,7 +1120,12 @@ class AgentRuntime:
         try:
             if self.arm is not None and not args.dry_run:
                 self.arm.move_to(self.look_up_pose, duration_s=1.5)
-            self._face_find()
+            # Skip face-find when already awake (wake already centred on
+            # Vlad) — also frees the wrist camera for the hand tracker,
+            # which cannot share the Arducam with face-find.
+            if not self.awake:
+                self._face_find()
+            self.awake = True
 
             controller = HandTeleopController(
                 TeleopConfig(scale=args.teleop_scale))
