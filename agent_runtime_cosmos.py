@@ -1011,9 +1011,11 @@ class AgentRuntime:
         self._emit("look_up", raw_message="wake: look-up + face-find")
 
     def _face_find(self):
-        """Best-effort face-find before teleop (wave_demo's YuNet sweep):
-        centre the top camera on a face so the arm is looking at Vlad
-        when hand-following starts. Skips — with a printed reason — in
+        """Best-effort face-find (wave_demo's YuNet sweep): centre a face
+        so the arm is looking at Vlad. Uses the WRIST camera by default
+        (--face-camera): the top BRIO looks down at the table and never
+        sees a face; the wrist camera rides the arm and pans with it.
+        Skips — with a printed reason — in
         dry-run, when the YuNet model is absent, or when the Cosmos
         backend already owns the cameras."""
         if self.arm is None or self.args.dry_run:
@@ -1028,7 +1030,7 @@ class AgentRuntime:
         cap = None
         try:
             from wave_demo import FaceFinder
-            cap, crop = open_camera(self.args.camera_top, (640, 360),
+            cap, crop = open_camera(self.args.face_camera, (640, 360),
                                     logger=lambda m: print(f"[face-find] {m}"))
 
             class _Cam:
@@ -1221,6 +1223,11 @@ def parse_args():
                     help="top camera: role key from camera_map.json (default), "
                          "an int /dev/videoN index, or a /dev path "
                          "(--camera-up kept as an alias)")
+    ap.add_argument("--face-camera", type=str, default="wrist",
+                    help="camera for wake/teleop face-find: role key from "
+                         "camera_map.json (default wrist — the top BRIO "
+                         "looks down at the table, never at a face), an "
+                         "int /dev/videoN index, or a /dev path")
     ap.add_argument("--camera-wrist", type=str, default="wrist",
                     help="wrist camera: role key from camera_map.json (default), "
                          "an int /dev/videoN index, or a /dev path")
