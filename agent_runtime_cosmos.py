@@ -810,7 +810,18 @@ class AgentRuntime:
                 self.audio.close_command_window()
             print("[router] home keyword — returning to rest pose")
             if self.arm is not None and self.rest_pose:
-                self.arm.move_to(self.rest_pose, duration_s=2.0)
+                cur = self.arm.read()
+                # Back to the startup (original) pose, gripper preserved
+                # so sleeping never drops a held object.
+                target = {**self.rest_pose,
+                          "gripper": cur.get("gripper",
+                                             self.rest_pose.get("gripper", 0.0))}
+                print("[sleep] target:  " + ", ".join(
+                    f"{m}={target[m]:.1f}" for m in MOTOR_NAMES if m in target))
+                self.arm.move_to(target, duration_s=2.0)
+                cur = self.arm.read()
+                print("[sleep] reached: " + ", ".join(
+                    f"{m}={cur[m]:.1f}" for m in MOTOR_NAMES if m in cur))
             self._emit("instruction", audio=audio_event,
                        raw_message="HOME keyword — returned to rest pose")
             self.trigger_id = None
