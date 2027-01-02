@@ -21,12 +21,21 @@ Modes:
   --crop-contract    after a successful record, write datasets/<name>_c360/
                      with every episode video center-cropped to 640x360
 
-Typical flow (leader NOT calibrated yet):
-  1. /home/vlad/miniconda3/envs/lerobot/bin/lerobot-calibrate \
+Typical flow (leader NOT calibrated yet) — lerobot07 env throughout,
+matching the runtime (the old conda 0.6.1 stack is GR00T fallback only):
+  1. /home/vlad/venvs/lerobot07/bin/lerobot-calibrate \
        --teleop.type=so101_leader --teleop.port=/dev/ttyACM1
   2. SPLUNK_HEC_TOKEN is NOT needed here (no telemetry in this path)
-     python record_dataset.py --name lego-block-3cam --episodes 20 \
+     /home/vlad/venvs/lerobot07/bin/python record_dataset.py \
+       --name lego-block --episodes 20 \
        --task "move the lego block" --crop-contract
+  3. Validate before training:
+     /home/vlad/venvs/lerobot07/bin/python validate_dataset.py \
+       --dataset-root datasets/lego-block_c360
+
+Hand tracking is NOT used for datasets (Vlad, 2026-12-02): leader-arm
+teleop only. The task string must match the runtime instruction
+verbatim at inference time.
 """
 import argparse
 import shutil
@@ -40,8 +49,8 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 from camera_utils import load_camera_map, open_camera  # noqa: E402
 
-RECORD_BIN = "/home/vlad/miniconda3/envs/lerobot/bin/lerobot-record"
-CALIBRATE_BIN = "/home/vlad/miniconda3/envs/lerobot/bin/lerobot-calibrate"
+RECORD_BIN = "/home/vlad/venvs/lerobot07/bin/lerobot-record"
+CALIBRATE_BIN = "/home/vlad/venvs/lerobot07/bin/lerobot-calibrate"
 DATASETS_DIR = _SCRIPT_DIR / "datasets"
 
 

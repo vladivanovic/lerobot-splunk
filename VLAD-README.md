@@ -248,9 +248,11 @@ env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
 #                   hand-loss, or mode exit)
 #   hand lost       arm freezes until the hand reappears (re-anchors)
 #   stop / sleep    ends the mode -> rest pose, gripper position preserved
-# Entry sequence: look-up pose, then a best-effort YuNet face-find on the
-# top camera (wave_demo's sweep; skipped if the model file is missing or
-# the Cosmos backend owns the cameras). Telemetry: policy_step events
+# Entry sequence: wake first ('hey max' -> look-up pose lift -75 /
+# elbow 45 / wrist_flex +15, YuNet face-find on the WRIST camera —
+# the top BRIO looks down at the table and never sees a face), then
+# bare commands for 20s ('wave', 'follow my hand', 'sleep'). Teleop
+# entry skips face-find when already awake. Verified live 2027-01-02. Telemetry: policy_step events
 # with backend=hand_teleop. NOTE (decided 2026-12-02): teleop is an
 # application feature only — it is NOT used to record training datasets.
 #
@@ -262,15 +264,20 @@ env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
 #   # (HandLandmarker, VIDEO mode) — no more 0.10.18 legacy pin.
 #   # It needs the model bundle once:
 #   #   ~/venvs/handtrack/bin/python hand_tracker.py --download-model \
-#   #     --camera 0 --send-to 127.0.0.1   # fetches models/hand_landmarker.task
+#   #     --send-to 127.0.0.1   # fetches models/hand_landmarker.task
 #   # Keep it in its OWN venv (~/venvs/handtrack) for now: whether
 #   # current mediapipe still forces numpy<2 (which would break
 #   # lerobot07) is unverified on the rig — check with a dry-run pip
 #   # install before ever merging the envs.
 #   #   /home/vlad/venvs/lerobot07/bin/python -m venv ~/venvs/handtrack
 #   #   ~/venvs/handtrack/bin/pip install mediapipe opencv-python-headless
-#   # terminal 1 (MediaPipe landmarks; camera 0 = BRIO top):
-#   ~/venvs/handtrack/bin/python hand_tracker.py --camera 0 --send-to 127.0.0.1
+#   # terminal 1 (MediaPipe landmarks; --camera takes role names from
+#   # camera_map.json, default wrist; --camera top = BRIO):
+#   ~/venvs/handtrack/bin/python hand_tracker.py --send-to 127.0.0.1
+#   # NOTE: BRIO top view is occluded by the arm; wrist tracking is a
+#   # feedback loop. A third fixed side camera is the right geometry
+#   # (parked 2027-01-02, spare Webex cam + powered hub). Start the
+#   # tracker AFTER wake or it blocks face-find's wrist camera.
 #   # ...or no camera/models — stream the scripted hand instead:
 #   ~/venvs/handtrack/bin/python hand_tracker.py --simulate --send-to 127.0.0.1
 #   # terminal 2: just run the runtime (default --hand-source udp):
@@ -280,8 +287,8 @@ env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
 #     --hand-source sim --dry-run --test-instruction "follow my hand"
 # Runtime flags: --hand-source udp|sim, --hand-udp-port 8791,
 # --teleop-rate-hz 30, --teleop-scale 0.5.
-# First live runs: --hand-source sim WITHOUT --dry-run (scripted hand,
-# real arm, gentle motion), gripper empty, hand near the power.
+# Live teleop verified 2027-01-02 (udp + real hand). Sim remains the
+# no-hardware rehearsal. Gripper empty, hand near the power.
 #
 # ON-RIG CALIBRATION (teleop_mode.py header — tune once, on hardware,
 # same ritual as a SIGN/OFFSET table): POS_PER_RAD (.pos per radian;
@@ -313,7 +320,7 @@ env -u PYTHONPATH SPLUNK_HEC_TOKEN=<token> \
 #   /home/vlad/venvs/lerobot07/bin/python -m venv ~/venvs/handtrack
 #   ~/venvs/handtrack/bin/pip install mediapipe opencv-python-headless
 #   ~/venvs/handtrack/bin/python hand_tracker.py --download-model \
-#       --camera 0 --send-to 127.0.0.1
+#       --send-to 127.0.0.1
 #
 # 3) Verify before moving the arm:
 #   ~/venvs/lerobot07/bin/python rig_check.py --with-cameras
