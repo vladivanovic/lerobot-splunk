@@ -346,7 +346,7 @@ class WakeWordAudio:
             samples = np.frombuffer(data, dtype=np.int16).astype(np.float32) \
                 .reshape(-1, 2).mean(axis=1)
             self.rms = float(np.sqrt((samples ** 2).mean()))
-            if rec.AcceptWaveform(samples.tobytes()):
+            if rec.AcceptWaveform(samples.astype(np.int16).tobytes()):
                 text = json.loads(rec.Result()).get("text", "")
             else:
                 text = json.loads(rec.PartialResult()).get("partial", "")
