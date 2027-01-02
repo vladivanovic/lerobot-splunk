@@ -184,3 +184,6 @@ dataset_samples/
 
 # Runtime pose memory (last face-centred pan)
 pose_memory.json
+
+# deploy env files hold real tokens (HEC) - never commit
+deploy/*.env
