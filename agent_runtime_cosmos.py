@@ -1004,7 +1004,16 @@ class AgentRuntime:
         on Vlad, then wait for the next command. No-op re-raise when
         already awake (still re-centres on the face)."""
         if self.arm is not None and not self.args.dry_run:
+            cur = self.arm.read()
+            print("[wake] current: " + ", ".join(
+                f"{m}={cur[m]:.1f}" for m in MOTOR_NAMES if m in cur))
+            print("[wake] target:  " + ", ".join(
+                f"{m}={self.look_up_pose[m]:.1f}"
+                for m in MOTOR_NAMES if m in self.look_up_pose))
             self.arm.move_to(self.look_up_pose, duration_s=1.5)
+            cur = self.arm.read()
+            print("[wake] reached: " + ", ".join(
+                f"{m}={cur[m]:.1f}" for m in MOTOR_NAMES if m in cur))
         self._face_find()
         self.awake = True
         print("[runtime] awake — looking at you")
