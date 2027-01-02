@@ -1273,7 +1273,7 @@ def parse_args():
     # happened to carry a tilted wrist).
     ap.add_argument("--look-up-lift-abs", type=float, default=-75.0)
     ap.add_argument("--look-up-elbow-abs", type=float, default=45.0)
-    ap.add_argument("--look-up-wrist-abs", type=float, default=95.0)
+    ap.add_argument("--look-up-wrist-abs", type=float, default=-85.0)
     ap.add_argument("--enable-chunk-exec", action="store_true",
                     help="let the policy backend drive the arm through its "
                          "action chunks (default: telemetry only)")
