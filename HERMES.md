@@ -32,3 +32,33 @@ Goal: run autonomously, report progress, never silently hang or claim unverified
 ## 9. Golden tests / recordings
 - Vlad records real episodes/fixtures; Hermes then wires them as replay tests so changes test offline without moving hardware.
 - Until fixtures exist, use existing tests + dry-run/sim modes.
+
+## 10. Karpathy coding rules (adapted)
+
+Bias toward caution over speed; for trivial tasks use judgment.
+
+### Think before coding
+- State assumptions explicitly; if uncertain, ask. Don't pick silently between interpretations.
+- If a simpler approach exists, say so. Push back when warranted.
+- If something is unclear, stop and name what's confusing - don't guess.
+
+### Simplicity first
+- Minimum code that solves the problem: no speculative features, no abstractions for
+  single-use code, no unrequested configurability, no error handling for impossible scenarios.
+- If 200 lines could be 50, rewrite. Ask: "would a senior engineer call this overcomplicated?"
+
+### Surgical changes
+- Touch only what the task requires. No drive-by "improvements" to adjacent code, comments
+  or formatting. Don't refactor what isn't broken. Match existing style even if you'd differ.
+- Unrelated dead code: mention it, don't delete it. Remove only orphans YOUR change created.
+- Test: every changed line traces to the request.
+
+### Goal-driven execution
+- Frame every task as a verifiable goal BEFORE coding: "add validation" -> "write tests for
+  invalid inputs, then make them pass"; "fix the bug" -> "write a reproducing test, then pass it".
+  This complements the section-2 verification gate: the gate checks the result, goal-framing
+  defines what result to check.
+- Multi-step tasks state a plan up front, each step with its verify check.
+
+Working-if signals: fewer unnecessary diff lines, fewer overcomplication rewrites, questions
+asked before implementation rather than after mistakes.
