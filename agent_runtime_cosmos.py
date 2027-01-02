@@ -747,6 +747,7 @@ class AgentRuntime:
                 **self.rest_pose,
                 "shoulder_lift": args.look_up_lift_abs,
                 "elbow_flex": args.look_up_elbow_abs,
+                "wrist_flex": args.look_up_wrist_abs,
             })
             print("[arm] asleep at rest — say the wake word to wake it")
         else:
@@ -1266,8 +1267,13 @@ def parse_args():
     ap.add_argument("--camera-wrist", type=str, default="wrist",
                     help="wrist camera: role key from camera_map.json (default), "
                          "an int /dev/videoN index, or a /dev path")
-    ap.add_argument("--look-up-lift-abs", type=float, default=-95.0)
-    ap.add_argument("--look-up-elbow-abs", type=float, default=95.0)
+    # Wake/look-up pose absolutes, tuned on the rig 2027-01-02:
+    # lift/elbow prop the body up, wrist_flex tilts the wrist camera
+    # up toward Vlad's face (previously it only worked when rest pose
+    # happened to carry a tilted wrist).
+    ap.add_argument("--look-up-lift-abs", type=float, default=-75.0)
+    ap.add_argument("--look-up-elbow-abs", type=float, default=45.0)
+    ap.add_argument("--look-up-wrist-abs", type=float, default=70.0)
     ap.add_argument("--enable-chunk-exec", action="store_true",
                     help="let the policy backend drive the arm through its "
                          "action chunks (default: telemetry only)")
