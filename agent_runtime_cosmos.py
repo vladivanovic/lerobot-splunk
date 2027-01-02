@@ -148,6 +148,11 @@ HOME_WORDS = {"home", "rest", "go home", "sleep", "go to sleep"}
 TELEOP_WORDS = {"follow my hand", "follow me", "teleop", "hand control",
                 "mirror my hand", "track my hand"}
 
+# Wake: look-up pose + face-find, then wait for a command. A bare wake
+# word ('hey max' with nothing after it) lands here too.
+WAKE_WORDS = {"wake", "wake up", "look at me", "look for me", "find me",
+              "are you there"}
+
 
 def _post_event(url: str, payload: dict):
     """Fire-and-forget event mirror for the camera page (never raises)."""
@@ -240,14 +245,18 @@ class ScriptedPolicy:
         return ("wave" in words or "hello" in words
                 or instruction.strip().lower() in ("say hi", "hi"))
 
-    def select_action(self, instruction: str) -> PolicyResult:
+    def select_action(self, instruction: str,
+                      base_pose: dict | None = None) -> PolicyResult:
         """Executes the full scripted gesture, returns its final pose as the
-        'action' (this backend drives the arm directly, chunk = gesture)."""
+        'action' (this backend drives the arm directly, chunk = gesture).
+        base_pose overrides the stored pose (e.g. the face-centred pose
+        after wake-up, so the wave happens where the arm is looking)."""
         self.chunk_index += 1
-        if self.arm is not None and self.base_pose:
-            self.arm.wave(self.base_pose)
+        pose = base_pose or self.base_pose
+        if self.arm is not None and pose:
+            self.arm.wave(pose)
         return PolicyResult(
-            action_vector=[self.base_pose.get(m, 0.0) for m in MOTOR_NAMES],
+            action_vector=[pose.get(m, 0.0) for m in MOTOR_NAMES],
             raw_action=[],
             backend=self.name,
             chunk_index=self.chunk_index,
@@ -624,6 +633,7 @@ class AgentRuntime:
         self.arm = None
         self.rest_pose = None
         self.look_up_pose = None
+        self.awake = False
 
         self.backends = []
         self.cosmos = None
@@ -709,8 +719,7 @@ class AgentRuntime:
                 "shoulder_lift": args.look_up_lift_abs,
                 "elbow_flex": args.look_up_elbow_abs,
             })
-            self.arm.move_to(self.look_up_pose, duration_s=2.0)
-            self._emit("look_up", raw_message="arm at look-up pose")
+            print("[arm] asleep at rest — say the wake word to wake it")
         else:
             print("[dry-run] arm disabled")
             self.look_up_pose = {m: 0.0 for m in MOTOR_NAMES}
@@ -767,11 +776,17 @@ class AgentRuntime:
 
         if lowered in HOME_WORDS or first in ("home", "rest", "sleep"):
             self._exec_cancel.set()
+            self.awake = False
             print("[router] home keyword — returning to rest pose")
             if self.arm is not None and self.rest_pose:
                 self.arm.move_to(self.rest_pose, duration_s=2.0)
             self._emit("instruction", audio=audio_event,
                        raw_message="HOME keyword — returned to rest pose")
+            self.trigger_id = None
+            return
+
+        if not lowered or lowered in WAKE_WORDS:
+            self._wake()
             self.trigger_id = None
             return
 
@@ -814,7 +829,13 @@ class AgentRuntime:
             chosen.set_state(self.arm.read() if self.arm else {})
 
         t0 = time.time()
-        result = chosen.select_action(instruction)
+        if isinstance(chosen, ScriptedPolicy):
+            if not self.awake:
+                self._wake()
+            current = self.arm.read() if self.arm else None
+            result = chosen.select_action(instruction, base_pose=current)
+        else:
+            result = chosen.select_action(instruction)
         latency_ms = round((time.time() - t0) * 1000.0, 2)
 
         # Per-chunk telemetry with robot observation
@@ -953,6 +974,17 @@ class AgentRuntime:
         print(f"[exec] done: {executed} step(s) in {time.time() - t_start:.1f}s")
 
     # -- hand teleop ---------------------------------------------------------
+    def _wake(self):
+        """Wake sequence: raise to the look-up pose, face-find to centre
+        on Vlad, then wait for the next command. No-op re-raise when
+        already awake (still re-centres on the face)."""
+        if self.arm is not None and not self.args.dry_run:
+            self.arm.move_to(self.look_up_pose, duration_s=1.5)
+        self._face_find()
+        self.awake = True
+        print("[runtime] awake — looking at you")
+        self._emit("look_up", raw_message="wake: look-up + face-find")
+
     def _face_find(self):
         """Best-effort face-find before teleop (wave_demo's YuNet sweep):
         centre the top camera on a face so the arm is looking at Vlad
@@ -962,17 +994,17 @@ class AgentRuntime:
         if self.arm is None or self.args.dry_run:
             return
         if self.cosmos is not None and self.cosmos.policy is not None:
-            print("[teleop] face-find skipped — Cosmos backend owns the cameras")
+            print("[face-find] skipped — Cosmos backend owns the cameras")
             return
         model = _SCRIPT_DIR / "models" / "face_detection_yunet_2023mar.onnx"
         if not model.exists():
-            print(f"[teleop] face-find skipped — YuNet model not at {model}")
+            print(f"[face-find] skipped — YuNet model not at {model}")
             return
         cap = None
         try:
             from wave_demo import FaceFinder
             cap, crop = open_camera(self.args.camera_top, (640, 360),
-                                    logger=lambda m: print(f"[teleop] {m}"))
+                                    logger=lambda m: print(f"[face-find] {m}"))
 
             class _Cam:
                 def read(self):
@@ -983,10 +1015,10 @@ class AgentRuntime:
 
             found = FaceFinder(str(model)).aim(self.arm, self.arm.read(),
                                                _Cam())
-            print(f"[teleop] face-find: "
+            print(f"[face-find]: "
                   f"{'face centred' if found else 'no face — continuing anyway'}")
         except Exception as e:
-            print(f"[teleop] face-find unavailable: {e}")
+            print(f"[face-find] unavailable: {e}")
         finally:
             if cap is not None:
                 cap.release()
@@ -1088,6 +1120,7 @@ class AgentRuntime:
                     "gripper": current.get("gripper",
                                            self.rest_pose.get("gripper", 0.0))}
             self.arm.move_to(rest, duration_s=2.0)
+            self.awake = False
             print("[teleop] arm at rest pose — asleep")
 
     # -- main loop ------------------------------------------------------------
