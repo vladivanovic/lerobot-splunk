@@ -507,8 +507,19 @@ class WakeWordAudio:
         self.instruction = ""
         self.trigger_id = ""
         self.rms = 0.0
+        # After a wake hit, bare commands (no wake word) are accepted
+        # until this monotonic deadline: 'hey max!' ... 'wave'.
+        self.command_until = 0.0
+        self.command_window_s = 20.0
         self._proc = None
         self._running = False
+
+    def open_command_window(self, seconds: float | None = None):
+        self.command_until = time.monotonic() + (
+            self.command_window_s if seconds is None else seconds)
+
+    def close_command_window(self):
+        self.command_until = 0.0
 
     def _is_gated_ok(self) -> bool:
         return self.model_dir and Path(self.model_dir).exists()
@@ -576,9 +587,21 @@ class WakeWordAudio:
                 instruction = " ".join(words[kw_idx + 1:]).strip(" ,.!?")
                 self.trigger_id = str(uuid.uuid4())
                 self.instruction = instruction
+                self.open_command_window()
                 self.emit("audio_event", AudioEvent(
                     stage="wake_word", transcript=text,
                     matched_phrase=self.wake_word, match_ratio=0.75,
+                    rms=self.rms, threshold=self.threshold,
+                    device=self.device), self.trigger_id)
+                self.speech.set()
+            elif is_final and now < self.command_until:
+                # Bare command inside the window: whole utterance counts.
+                self.trigger_id = str(uuid.uuid4())
+                self.instruction = text.strip(" ,.!?")
+                self.open_command_window()  # refresh on each command
+                self.emit("audio_event", AudioEvent(
+                    stage="command_window", transcript=text,
+                    matched_phrase="(bare command)", match_ratio=1.0,
                     rms=self.rms, threshold=self.threshold,
                     device=self.device), self.trigger_id)
                 self.speech.set()
@@ -777,6 +800,8 @@ class AgentRuntime:
         if lowered in HOME_WORDS or first in ("home", "rest", "sleep"):
             self._exec_cancel.set()
             self.awake = False
+            if self.audio is not None:
+                self.audio.close_command_window()
             print("[router] home keyword — returning to rest pose")
             if self.arm is not None and self.rest_pose:
                 self.arm.move_to(self.rest_pose, duration_s=2.0)
