@@ -55,7 +55,7 @@ class Ros2SplunkBridge(Node):
         # ── Declare and read parameters ────────────────────────────
         self.declare_parameter('splunk_hec_url', 'http://192.168.128.224:8088/services/collector/event')
         self.declare_parameter('splunk_hec_token', '<YOUR_HEC_TOKEN>')
-        self.declare_parameter('splunk_index', 'lerobot_telemetry')
+        self.declare_parameter('splunk_index', 'lerobot-stats')
         self.declare_parameter('splunk_source', 'lerobot:jetson')
         self.declare_parameter('splunk_sourcetype', 'lerobot:telemetry')
         self.declare_parameter('session_name', 'ros2_bridge_session')

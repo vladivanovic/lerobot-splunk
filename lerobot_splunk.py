@@ -33,7 +33,10 @@ from pathlib import Path
 SPLUNK_HEC_URL    = "http://192.168.128.224:8088/services/collector/event"
 # HEC token comes ONLY from the environment — never hardcode it (git history).
 SPLUNK_HEC_TOKEN  = os.environ.get("SPLUNK_HEC_TOKEN", "")
-SPLUNK_INDEX      = "lerobot_telemetry"
+# Index must EXIST in Splunk or HEC accepts (200) and the indexer
+# silently drops — verified the hard way 2027-01-02 (sent/0 failed,
+# nothing indexed). Vlad's index is lerobot-stats.
+SPLUNK_INDEX      = os.environ.get("SPLUNK_INDEX", "lerobot-stats")
 SPLUNK_SOURCE     = "lerobot:jetson"
 SPLUNK_SOURCETYPE = "lerobot:telemetry"
 

@@ -220,7 +220,7 @@ All parameters are ROS2 parameters,可在 launch 或命令行设置:
 |---|---|---|
 | `splunk_hec_url` | `http://192.168.128.224:8088/services/collector/event` | Splunk HEC endpoint |
 | `splunk_hec_token` | `<YOUR_HEC_TOKEN>` | Splunk Authentication token |
-| `splunk_index` | `lerobot_telemetry` | Splunk index name |
+| `splunk_index` | `lerobot-stats` | Splunk index name |
 | `splunk_source` | `lerobot:jetson` | Splunk source field |
 | `splunk_sourcetype` | `lerobot:telemetry` | Splunk sourcetype field |
 
@@ -313,28 +313,28 @@ After running the bridge, you can create these Splunk queries:
 
 **Joint positions over time:**
 ```spl
-index=lerobot_telemetry sourcetype=lerobot:telemetry event_type=robot_step
+index=lerobot-stats sourcetype=lerobot:telemetry event_type=robot_step
 | table _time episode step shoulder_pan shoulder_lift elbow_flex wrist_flex wrist_roll gripper
 | sort -_time
 ```
 
 **Policy FPS & latency:**
 ```spl
-index=lerobot_telemetry sourcetype=lerobot:telemetry event_type=robot_step
+index=lerobot-stats sourcetype=lerobot:telemetry event_type=robot_step
 | stats avg(policy_fps) as avg_fps avg(inference_latency_ms) as avg_latency by episode
 | sort -avg_fps
 ```
 
 **System resource utilization:**
 ```spl
-index=lerobot_telemetry sourcetype=lerobot:telemetry event_type=system_stats
+index=lerobot-stats sourcetype=lerobot:telemetry event_type=system_stats
 | stats avg(cpu_percent) as avg_cpu p95(gpu_util_percent) as gpu_p95 by _time
 | timechart span=30s avg_cpu gpu_p95
 ```
 
 **Joint violations detection:**
 ```spl
-index=lerobot_telemetry sourcetype=lerobot:telemetry event_type=robot_step
+index=lerobot-stats sourcetype=lerobot:telemetry event_type=robot_step
 | mvexpand joint_violations
 | table _time episode step motor position min max
 | where isnotnull(motor)
