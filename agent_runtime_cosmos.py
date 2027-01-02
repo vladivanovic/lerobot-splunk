@@ -183,7 +183,8 @@ class ArmController:
         self.current = pose
         self.robot.send_action({f"{m}.pos": v for m, v in pose.items()})
 
-    def move_to(self, target: dict, duration_s: float):
+    def move_to(self, target: dict, duration_s: float,
+                settle_timeout_s: float = 2.5):
         if self.robot is None or self.current is None:
             return
         start = dict(self.current)
@@ -194,6 +195,21 @@ class ArmController:
                     for m in MOTOR_NAMES if m in start}
             self.send(pose)
             time.sleep(1.0 / self.rate)
+        # Settle: big travels lag the interpolation (rig: wrist_flex
+        # 72.9 -> -60 reached only -13.8 in 1.5s, then face-find froze
+        # the lagged pose as its base). Hold the target until the arm
+        # actually arrives or the timeout passes.
+        full_target = {m: target.get(m, start[m])
+                       for m in MOTOR_NAMES if m in start}
+        deadline = time.monotonic() + settle_timeout_s
+        while time.monotonic() < deadline:
+            cur = self.read()
+            err = max((abs(cur[m] - full_target[m]) for m in full_target
+                       if m in cur), default=0.0)
+            if err <= 3.0:
+                break
+            self.send(full_target)
+            time.sleep(0.05)
 
     def wave(self, base_pose: dict, amplitude: float = 18.0,
              cycles: float = 3.0, freq_hz: float = 2.2):
