@@ -1130,6 +1130,8 @@ class AgentRuntime:
             controller = HandTeleopController(
                 TeleopConfig(scale=args.teleop_scale))
             rate = max(1.0, float(args.teleop_rate_hz))
+            if audio is not None:
+                audio.open_command_window(3600.0)
             print(f"[teleop] hand-following active (source="
                   f"{args.hand_source}, scale={args.teleop_scale}) — "
                   f"fist pauses, 'stop'/'sleep' ends the mode")
